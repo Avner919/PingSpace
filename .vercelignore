@@ -1,0 +1,14 @@
+# Never upload secrets, account fixtures, caches or local database backups.
+.git
+node_modules
+.env*
+.artifacts
+.pingspace-backups
+.data
+.test-data
+tests
+playwright.config.mjs
+scripts
+supabase
+**/*.test.mjs
+*.md

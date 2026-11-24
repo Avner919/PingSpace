@@ -1,9 +1,13 @@
 import { resolve } from 'node:path';
 import { createStore, ApiError } from './store.mjs';
+import { createPlayersStore } from './players-store.mjs';
+import { createSparringService } from './sparring.mjs';
+import {createGeminiParser} from './gemini.mjs';
 export const COOKIE_NAME = 'pingspace_session';
-export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '.data', 'pingspace.sqlite'), now, store: suppliedStore, publicOrigin = process.env.PINGSPACE_PUBLIC_ORIGIN } = {}) {
+export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '.data', 'pingspace.sqlite'), now, store: suppliedStore, publicOrigin = process.env.PINGSPACE_PUBLIC_ORIGIN, players = createPlayersStore(), sparringRepository, gemini } = {}) {
   const store = suppliedStore || createStore({ dbPath, now });
   const limits = new Map();
+  const sparring = createSparringService({repo:sparringRepository,players,now,parseDraft:createGeminiParser({...gemini,now})});
   function cookie(req) {
     return (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith(COOKIE_NAME + '='))?.slice(COOKIE_NAME.length + 1);
   }
@@ -35,8 +39,34 @@ export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '
       const user = await store.sessionUser(token);
       if (req.method === 'GET' && path === '/api/health') return json(res, 200, { ok: true });
       if (req.method === 'GET' && path === '/api/state') return json(res, 200, await store.state(user));
+      if (req.method === 'GET' && path === '/api/player') {
+        if (!user) throw new ApiError(401, 'Войдите в аккаунт.');
+        return json(res, 200, { profile: await players.find(user.id), accountId: user.id });
+      }
+      if (path.startsWith('/api/sparring')) {
+        if(!user)throw new ApiError(401,'Войдите в аккаунт.');
+        if(req.method==='GET' && path==='/api/sparring')return json(res,200,await sparring.state(user));
+        const messages=path.match(/^\/api\/sparring\/conversations\/([a-f0-9-]{36})\/messages$/i);
+        if(req.method==='GET'&&messages)return json(res,200,await sparring.messages(user,messages[1]));
+      }
       if (req.method !== 'POST') throw new ApiError(404, 'Маршрут не найден.');
       const input = await body(req);
+      if(path.startsWith('/api/sparring')) {
+        if(input.expectedUserId!==user.id)throw new ApiError(409,'Аккаунт изменился. Войдите снова.');
+        if(path==='/api/sparring/draft'){rateLimit(req,'sparring-draft');return json(res,200,await sparring.draft(user,input.text));}
+        if(path==='/api/sparring/requests')return json(res,201,{request:await sparring.create(user,input)});
+        const request=path.match(/^\/api\/sparring\/requests\/([a-f0-9-]{36})(\/close)?$/i);
+        if(request)return json(res,200,{request:request[2]?await sparring.close(user,request[1]):await sparring.update(user,request[1],input)});
+        if(path==='/api/sparring/conversations')return json(res,201,{conversation:await sparring.open(user,input.requestId)});
+        const messages=path.match(/^\/api\/sparring\/conversations\/([a-f0-9-]{36})\/messages$/i);
+        if(messages)return json(res,201,{message:await sparring.send(user,messages[1],input.text)});
+      }
+      if (path === '/api/player') {
+        if (!user) throw new ApiError(401, 'Войдите в аккаунт.');
+        if (input.expectedUserId !== user.id) throw new ApiError(409, 'Аккаунт изменился. Войдите снова.');
+        if (input.consent !== true) throw new ApiError(400, 'Для добавления профиля нужно ваше согласие.');
+        return json(res, 200, { profile: await players.create(user.id, input), accountId: user.id });
+      }
       if (path === '/api/register' || path === '/api/login') {
         rateLimit(req, path);
         const account = path === '/api/register' ? await store.register(input.email, input.password) : await store.login(input.email, input.password, input.admin === true);

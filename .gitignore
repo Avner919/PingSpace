@@ -24,3 +24,13 @@ hs_err_pid*
 replay_pid*
 .vercel
 .env*
+
+node_modules/
+dist/
+.data/
+.test-data/
+!.env.example
+
+.pingspace-backups/
+
+.artifacts/

@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import {readFile,mkdir,writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {chromium,expect} from '@playwright/test';
+const base=process.env.PINGSPACE_TEST_URL||'http://127.0.0.1:5180';
+const errors=[],checks=[];let browser,fixturesCreated=false;
+function fixtures(...args){execFileSync(process.execPath,['scripts/check-sparring-live.mjs',...args],{stdio:'inherit',windowsHide:true});}
+async function login(page,account){
+ await page.goto(base);
+ await page.getByRole('button',{name:'Войти',exact:true}).click();
+ await page.getByLabel('E-mail',{exact:true}).fill(account.email);
+ await page.getByLabel('Пароль',{exact:true}).fill(account.password);
+ await page.getByRole('button',{name:'Войти в аккаунт',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Выйти из аккаунта'})).toBeVisible({timeout:20000});
+ await expect(page.getByRole('dialog')).toHaveCount(0,{timeout:20000});
+ await page.getByRole('button',{name:'Найти партнёра',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Ваши заявки',exact:true})).toBeVisible({timeout:20000});
+}
+async function publish(page,date){
+ // Close the fixture's existing request using the actual interface.
+ const close=page.getByRole('button',{name:'Закрыть заявку',exact:true});
+ if(await close.count()){
+  await close.first().click();await expect(close).toHaveCount(0,{timeout:20000});
+ }
+ await page.getByLabel('Дата спарринга',{exact:true}).selectOption(date);
+ await page.getByLabel('Начало спарринга',{exact:true}).fill('19:00');
+ await page.locator('#sparring-duration').selectOption('90');
+ await page.getByLabel('Минимальный рейтинг партнёра',{exact:true}).fill('700');
+ await page.getByLabel('Максимальный рейтинг партнёра',{exact:true}).fill('1000');
+ await page.locator('#sparring-comment').fill('Browser acceptance');
+ await page.locator('.sparring-consent input').check();
+ await page.getByRole('button',{name:'Опубликовать заявку',exact:true}).click();
+ await expect(page.getByRole('status')).toContainText('Заявка сохранена',{timeout:20000});
+}
+try{
+ fixtures('--keep-fixtures');fixturesCreated=true;
+ const fixture=JSON.parse(await readFile('.artifacts/sparring-qa.json','utf8'));
+ browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL||'chrome',headless:true});
+ const desktop=await browser.newContext({viewport:{width:1365,height:1000}});
+ const mobile=await browser.newContext({viewport:{width:375,height:812}});
+ const a=await desktop.newPage(),b=await mobile.newPage();
+ for(const page of [a,b])page.on('pageerror',error=>errors.push(error.message));
+ await login(a,fixture.accounts[0]);await login(b,fixture.accounts[1]);checks.push('independent browser login');
+ if(process.env.PINGSPACE_TEST_AI==='1'){
+  let result,status;
+  for(let attempt=0;attempt<2;attempt++){
+   const response=await desktop.request.post(base+'/api/sparring/draft',{headers:{Origin:base,'X-PingSpace-Client':'1'},data:{text:fixture.date+' в 19:00 на полтора часа, рейтинг партнёра от 700 до 1000',expectedUserId:fixture.accounts[0].id},timeout:30000});
+   status=response.status();result=await response.json();if(status!==503)break;
+  }
+  if(status===200){
+   assert.deepEqual(result.draft,{date:fixture.date,start:1140,duration:90,ratingMin:700,ratingMax:1000});
+   checks.push('deployed Gemini API parses real text with server-only credentials');
+  }else{
+   process.exitCode=1;console.error('FAIL: deployed Gemini',status,result.error);
+   checks.push('FAIL: deployed Gemini HTTP '+status+'; manual flow checked separately');
+  }
+ }
+
+ await publish(a,fixture.date);await publish(b,fixture.date);checks.push('requests published through desktop and mobile forms');
+ await a.getByRole('tab',{name:/Рекомендации/}).click();
+ await a.getByRole('button',{name:'Обновить рекомендации',exact:true}).click();
+ const card=a.locator('.sparring-match').filter({has:a.getByRole('heading',{name:fixture.accounts[1].nickname,exact:true})});
+ await expect(card).toBeVisible({timeout:20000});
+ // Wait for refreshed data, not the old card for a now-closed fixture request.
+ await expect(card).toContainText('Browser acceptance',{timeout:20000});
+ await card.getByRole('button',{name:'Написать игроку',exact:true}).click();
+ await expect(a.getByRole('log')).toBeVisible({timeout:20000});
+ const text='QA '+fixture.marker+' <b>только текст</b>';
+ await a.getByLabel('Сообщение партнёру',{exact:true}).fill(text);
+ await a.getByRole('button',{name:'Отправить',exact:true}).click();
+ await expect(a.getByRole('log')).toContainText(text,{timeout:20000});
+ await b.getByRole('tab',{name:'Переписка',exact:true}).click();
+ await b.getByRole('button',{name:fixture.accounts[0].nickname,exact:true}).click();
+ await expect(b.getByRole('log')).toContainText(text,{timeout:20000});
+ assert.equal(await b.getByRole('log').locator('b').count(),0);
+ await b.getByLabel('Сообщение партнёру',{exact:true}).fill('Ответ с телефона');
+ await b.getByRole('button',{name:'Отправить',exact:true}).click();
+ await expect(a.getByRole('log')).toContainText('Ответ с телефона',{timeout:20000});
+ checks.push('bidirectional persisted chat and escaped HTML');
+ const bounds=await b.getByRole('dialog').boundingBox();assert.ok(bounds&&bounds.x>=0&&bounds.x+bounds.width<=375);
+ await mkdir('.artifacts',{recursive:true});
+ await a.screenshot({path:'.artifacts/sparring-acceptance-desktop.png'});
+ await b.screenshot({path:'.artifacts/sparring-acceptance-mobile.png'});
+ await b.reload();await expect(b.getByRole('button',{name:'Выйти из аккаунта'})).toBeVisible({timeout:20000});
+ await b.getByRole('button',{name:'Найти партнёра',exact:true}).click();
+ await expect(b.getByRole('button',{name:'Закрыть заявку',exact:true})).toBeVisible({timeout:20000});
+ await b.getByRole('button',{name:'Закрыть заявку',exact:true}).click();
+ await expect(b.getByRole('button',{name:'Закрыть заявку',exact:true})).toHaveCount(0,{timeout:20000});
+ await a.getByRole('tab',{name:/Рекомендации/}).click();
+ await a.getByRole('button',{name:'Обновить рекомендации',exact:true}).click();
+ await expect(a.locator('.sparring-match').filter({hasText:fixture.accounts[1].nickname})).toHaveCount(0,{timeout:20000});
+ await b.getByRole('tab',{name:'Переписка',exact:true}).click();
+ await b.getByRole('button',{name:fixture.accounts[0].nickname,exact:true}).click();
+ await expect(b.getByRole('log')).toContainText(text,{timeout:20000});
+ checks.push('session survives reload, closure removes recommendation and preserves chat');
+ assert.deepEqual(errors,[]);
+ await writeFile('.artifacts/sparring-acceptance.json',JSON.stringify({base,checkedAt:new Date().toISOString(),checks,pageErrors:errors},null,2));
+ console.log((process.exitCode?'FAIL (AI); manual flow passed: ':'PASS: ')+'desktop + mobile real browser acceptance ('+base+')');
+}finally{
+ if(browser)await browser.close();
+ if(fixturesCreated)fixtures('--cleanup');
+}

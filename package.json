@@ -7,10 +7,14 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test src/booking.test.mjs server/api.test.mjs server/runtime-store.test.mjs",
+    "test": "node --test src/booking.test.mjs server/*.test.mjs",
     "test:postgres": "node scripts/check-postgres.mjs",
     "start": "node server/start.mjs",
-    "admin": "node server/admin.mjs"
+    "admin": "node server/admin.mjs",
+    "test:sparring:live": "node scripts/check-sparring-live.mjs",
+    "test:ui": "playwright test",
+    "test:gemini:live": "node scripts/check-gemini-live.mjs",
+    "test:sparring:browser": "node scripts/check-sparring-browser-live.mjs"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.1",
@@ -25,6 +29,7 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.1",
     "@tailwindcss/vite": "^4.0.0",
     "@vitejs/plugin-react": "^4.3.4",
     "tailwindcss": "^4.0.0",

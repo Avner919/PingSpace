@@ -1,4 +1,6 @@
+import SparringPanel from './components/SparringPanel';
 import { useEffect, useRef, useState } from 'react';
+import PlayerOnboarding from './components/PlayerOnboarding';
 import { ArrowUpRight, ArrowRight, ChevronLeft, ChevronRight, MapPin, Clock3, Check, CheckCircle2, CalendarDays, CircleDot, LogOut, ShieldCheck } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './components/ui/dialog';
@@ -46,6 +48,8 @@ export default function App() {
   const [cancelId, setCancelId] = useState(null);
   const [authMode, setAuthMode] = useState(null);
   const [afterAuth, setAfterAuth] = useState(null);
+  const [profileFor, setProfileFor] = useState(null);
+  const [sparringOpen, setSparringOpen] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -98,17 +102,25 @@ export default function App() {
     try {
       const data = authMode === 'register' ? await register(email, password) : await signIn(email, password, authMode === 'admin');
       applyState(data); setAuthMode(null); setPassword(''); setError('');
-      if (afterAuth === 'review') setReview(true);
-      if (afterAuth === 'history') setHistory(true);
+      if (data.user.role !== 'admin') setProfileFor({id:data.user.id, auto:true, next:afterAuth});
+      else { if(afterAuth === 'review')setReview(true); if(afterAuth === 'history')setHistory(true); if(afterAuth === 'sparring')setSparringOpen(true); }
       if (data.user.role === 'admin') setAdminOpen(true);
       setAfterAuth(null);
     } catch (e) { setError(errorText(e)); }
     finally { endAction(); }
   }
+  function finishProfile() {
+    if (profileFor?.id === actor?.id) {
+      if(profileFor.next === 'review')setReview(true);
+      if(profileFor.next === 'history')setHistory(true);
+      if(profileFor.next === 'sparring')setSparringOpen(true);
+    }
+    setProfileFor(null);
+  }
   async function logout() {
     if (!beginAction()) return;
     try {
-      applyState(await signOut()); setReview(false); setHistory(false); setAdminOpen(false); setCancelId(null); setError('');
+      applyState(await signOut()); setSparringOpen(false); setProfileFor(null); setReview(false); setHistory(false); setAdminOpen(false); setCancelId(null); setError('');
     } catch (e) { setError(errorText(e)); }
     finally { endAction(); }
   }
@@ -151,6 +163,8 @@ export default function App() {
       <a className="logo" href="/" aria-label="PingSpace — главная"><span className="logo-mark">p<span /></span>ping<span>space</span></a>
       <span className="header-label">Место для вашей игры.</span>
       <div className="header-actions">
+        <Button variant="outline" disabled={!ready||busy} onClick={()=>actor?setSparringOpen(true):openAuth('login','sparring')}>Найти партнёра</Button>
+        {actor?.role === 'player' && <Button variant="outline" disabled={busy} onClick={()=>setProfileFor({id:actor.id,auto:false})}>Профиль игрока</Button>}
         {actor?.role === 'admin' && <Button variant="outline" onClick={() => { setError(''); setAdminOpen(true); }}><ShieldCheck size={16} />Управление</Button>}
         <Button variant="outline" disabled={!ready || busy} onClick={showHistory}>Мои брони <ArrowUpRight size={16} /></Button>
         {actor ? <Button variant="ghost" aria-label="Выйти из аккаунта" title={actor.email} disabled={busy} onClick={logout}><LogOut size={16} /><span className="logout-label">Выйти</span></Button> : <Button variant="outline" disabled={!ready || busy} onClick={() => openAuth('login')}>Войти</Button>}
@@ -213,6 +227,10 @@ export default function App() {
       </section>
       <footer><span className="footer-logo">ping<strong>space.</strong></span><span>Москва · 24/7</span><Button variant="ghost" className="admin-entry" onClick={() => openAuth('admin')}><ShieldCheck size={14} />Вход администратора</Button></footer>
     </main>
+
+    {sparringOpen && actor && <SparringPanel key={actor.id} actor={actor} onClose={()=>setSparringOpen(false)} onProfile={()=>{setSparringOpen(false);setProfileFor({id:actor.id,auto:false,next:'sparring'});}} />}
+
+    {profileFor && profileFor.id === actor?.id && <PlayerOnboarding key={profileFor.id} account={profileFor} onDone={finishProfile} />}
 
     <Dialog open={!!authMode} onOpenChange={open => { if (!open) { setAuthMode(null); setError(''); setAfterAuth(null); } }}>
       <DialogContent className="dialog-content">

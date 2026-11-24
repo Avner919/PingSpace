@@ -136,3 +136,29 @@ test('a stale account in another tab cannot accidentally create a booking for th
   const valid=await a.request('/api/bookings',{...booking,expectedUserId:created.data.user.id});
   assert.equal(valid.status,201);
 });
+
+
+test('player profile requires a session and explicit consent, and uses session account only', async t=>{
+  const profiles=new Map();let writes=0;
+  const players={find:async id=>profiles.get(id)||null,create:async(id,input)=>{writes++;const existing=profiles.get(id);if(existing)return existing;const p={id:crypto.randomUUID(),nickname:input.nickname,full_name:input.fullName,rating:input.rating};profiles.set(id,p);return p;}};
+  const h=await host(t,{players});const anonymous=browser(h.base);
+  assert.equal((await anonymous.request('/api/player')).status,401);
+  assert.equal((await anonymous.request('/api/player',{consent:true})).status,401);
+  const a=browser(h.base);const registered=await a.request('/api/register',{email:'profile@example.test',password});const id=registered.data.user.id;
+  assert.equal(writes,0);assert.equal((await a.request('/api/player')).data.profile,null);
+  assert.equal((await a.request('/api/player',{expectedUserId:id,nickname:'demo'})).status,400);
+  assert.equal((await a.request('/api/player',{expectedUserId:'another-account',consent:true})).status,409);
+  assert.equal(writes,0);
+  const body={expectedUserId:id,account_id:'another-account',consent:true,nickname:'demo',fullName:'Test Player',rating:700};
+  const created=await a.request('/api/player',body);assert.equal(created.status,200);assert.equal(profiles.has('another-account'),false);
+  assert.equal((await a.request('/api/player',body)).data.profile.id,created.data.profile.id);assert.equal(profiles.size,1);
+  const b=browser(h.base);await b.request('/api/register',{email:'other-profile@example.test',password});assert.equal((await b.request('/api/player')).data.profile,null);
+});
+
+test('profile service failure does not roll back account registration or block booking',async t=>{
+  const players={find:async()=>{throw Error('simulated outage');}};
+  const h=await host(t,{players});const a=browser(h.base);
+  assert.equal((await a.request('/api/register',{email:'profile-outage@example.test',password})).status,201);
+  assert.equal((await a.request('/api/player')).status,500);
+  assert.equal((await a.request('/api/bookings',booking)).status,201);
+});

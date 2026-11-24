@@ -1,3 +1,5 @@
+import {createSparringRepository} from './server/sparring-store.mjs';
+import { createPlayersStore, playerConfig } from './server/players-store.mjs';
 import { defineConfig } from 'vite';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
@@ -6,7 +8,7 @@ import { createApi } from './server/api.mjs';
 import { createRuntimeStore } from './server/runtime-store.mjs';
 function accountsApi() {
   async function attach(server) {
-    const api = createApi({ store: await createRuntimeStore() });
+    const api = createApi({ store: await createRuntimeStore(), players: createPlayersStore(await playerConfig()), sparringRepository:createSparringRepository(await playerConfig()) });
     server.middlewares.use((req, res, next) => {
       if (req.url?.startsWith('/api/')) void api.handle(req, res);
       else next();
