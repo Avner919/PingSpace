@@ -1,0 +1,131 @@
+name: PR checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+# Keep earlier revisions running. Only the two job names below are required checks.
+env:
+  CI: 'true'
+  PR_HEAD: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  node:
+    name: Node.js
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SUITE: node
+    steps:
+      - &checkout
+        name: Checkout PR merge
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &runtime
+        name: Set up Node
+        id: runtime
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - &install
+        name: Install locked dependencies
+        id: install
+        run: npm ci --no-audit --no-fund
+      - name: Run Node.js tests
+        id: tests
+        run: node scripts/ci/run-tests.mjs node
+
+      # The same finalization steps also run if checkout or setup failed.
+      - &diagnostics
+        name: Prepare text diagnostics
+        id: diagnostics
+        if: always()
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          RUNTIME: ${{ steps.runtime.outcome }}
+          INSTALL: ${{ steps.install.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          dir=".artifacts/ci/$SUITE"
+          report="$RUNNER_TEMP/report.txt"
+          stage=''
+          if [[ "$CHECKOUT" != success ]]; then stage=checkout
+          elif [[ "$RUNTIME" != success ]]; then stage=setup-node
+          elif [[ "$INSTALL" != success ]]; then stage="npm ci"
+          elif [[ "$TESTS" == skipped && "$SUITE" == playwright ]]; then stage="install Chromium"
+          elif [[ "$TESTS" != success ]]; then stage=tests
+          elif [[ "$JOB_STATUS" != success ]]; then stage="post-test step"
+          fi
+
+          printf '### %s\n\nPR head `%s` · merge `%s`\n\n' "$SUITE" "$PR_HEAD" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          problem() {
+            printf '%s failed during %s\n' "$SUITE" "$1" > "$report"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            echo "upload=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          }
+          if [[ -n "$stage" && "$stage" != tests ]]; then problem "$stage"; fi
+          [[ -s "$dir/summary.md" && ! -L "$dir/summary.md" ]] || problem "${stage:-result collection}"
+          cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if grep -q "^    $SUITE PASS |" "$dir/summary.md"; then
+            [[ -z "$stage" && ! -e "$dir/report.txt" ]] || problem "result validation"
+            exit 0
+          fi
+          [[ -s "$dir/report.txt" && ! -L "$dir/report.txt" ]] || problem "report collection"
+          cp "$dir/report.txt" "$report"
+          echo "upload=true" >> "$GITHUB_OUTPUT"
+          if grep -q "^    $SUITE WARNING |" "$dir/summary.md" && [[ -z "$stage" ]]; then
+            echo "::warning::$SUITE passed on retry. See the job summary."
+          else
+            exit 1
+          fi
+      - &upload
+        name: Upload text report
+        id: upload
+        if: always() && steps.diagnostics.outputs.upload == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          path: ${{ runner.temp }}/report.txt
+          retention-days: 7
+          if-no-files-found: error
+      - &link
+        name: Link report
+        if: always() && steps.diagnostics.outputs.upload == 'true'
+        env:
+          URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          if [ -z "$URL" ]; then
+            echo 'Report upload failed.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          printf '\n[Text report (7 days)](%s)\n' "$URL" >> "$GITHUB_STEP_SUMMARY"
+
+  playwright:
+    name: Playwright
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SUITE: playwright
+      PLAYWRIGHT_CHANNEL: chromium
+    steps:
+      - *checkout
+      - *runtime
+      - *install
+      - name: Install Chromium
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium --no-shell
+      - name: Run Playwright tests
+        id: tests
+        run: node scripts/ci/run-tests.mjs playwright
+      - *diagnostics
+      - *upload
+      - *link
