@@ -9,6 +9,8 @@ LangWatch attributes this session's work and cost to the repository and branch i
 
 Начни с [карточки оркестратора](docs/agents/orchestrator.md). Перед правками сверь назначение, версию формата и разрешённые пути. Любой новый сценарий требует отдельного решения владельца в чате до написания.
 
+Выбери свою инструкцию — [backend](docs/agents/backend.md) или [UI](docs/agents/ui.md). Отчёт каждого исполнителя проверяет оркестратор.
+
 <!-- GSD:project-start source:PROJECT.md -->
 
 ## Project
