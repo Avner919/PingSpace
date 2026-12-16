@@ -5,6 +5,10 @@ LangWatch attributes this session's work and cost to the repository and branch i
 
 <!-- <<< langwatch agent guidance end <<< -->
 
+## Работа команды
+
+Начни с [карточки оркестратора](docs/agents/orchestrator.md). Перед правками сверь назначение, версию формата и разрешённые пути. Любой новый сценарий требует отдельного решения владельца в чате до написания.
+
 <!-- GSD:project-start source:PROJECT.md -->
 
 ## Project
