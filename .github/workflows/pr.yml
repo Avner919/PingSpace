@@ -126,9 +126,6 @@ jobs:
       - name: Run Playwright tests
         id: tests
         run: node scripts/ci/run-tests.mjs playwright
-      - name: Demonstrate required Playwright status after passing tests
-        if: success() && steps.tests.outcome == 'success'
-        run: exit 1
       - *diagnostics
       - *upload
       - *link
