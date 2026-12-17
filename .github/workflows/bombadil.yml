@@ -1,8 +1,6 @@
 name: Bombadil
 
 on:
-  schedule:
-    - cron: '20 0 * * 1'
   workflow_dispatch:
 
 permissions:
