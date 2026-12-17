@@ -1,0 +1,78 @@
+name: Bombadil
+
+on:
+  schedule:
+    - cron: '20 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bombadil:
+    name: Bombadil
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Prepare safe report
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .artifacts/bombadil
+          printf '%s\n' '# Bombadil report' '' 'Status: FAIL' '' \
+            'The runner did not complete. See the workflow log.' \
+            > .artifacts/bombadil/report.txt
+      - name: Run isolated UI exploration
+        id: bombadil
+        run: node scripts/ci/bombadil.mjs
+      - name: Validate report
+        if: always()
+        shell: bash
+        env:
+          RUN_OUTCOME: ${{ steps.bombadil.outcome }}
+        run: |
+          set -euo pipefail
+          report=.artifacts/bombadil/report.txt
+          if [[ ! -s "$report" || -L "$report" ]]; then
+            echo 'Bombadil report is missing.' >&2
+            exit 1
+          fi
+          if [[ "$RUN_OUTCOME" != success ]]; then
+            exit 1
+          fi
+          if grep -qx 'Status: FAIL' "$report"; then
+            echo 'Bombadil infrastructure failure.' >&2
+            exit 1
+          fi
+      - name: Add report to summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -s .artifacts/bombadil/report.txt && ! -L .artifacts/bombadil/report.txt ]]; then
+            cat .artifacts/bombadil/report.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload text report
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bombadil-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .artifacts/bombadil/report.txt
+          retention-days: 7
+          if-no-files-found: error
+      - name: Link text report
+        if: always() && steps.upload.outputs.artifact-url != ''
+        env:
+          URL: ${{ steps.upload.outputs.artifact-url }}
+        run: printf '\n[Text report (7 days)](%s)\n' "$URL" >> "$GITHUB_STEP_SUMMARY"
