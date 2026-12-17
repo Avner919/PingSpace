@@ -23,6 +23,7 @@ jobs:
           node-version: '24.24.0'
           package-manager-cache: false
       - name: Prepare safe report
+        if: always()
         shell: bash
         run: |
           set -euo pipefail

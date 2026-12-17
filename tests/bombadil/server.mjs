@@ -19,6 +19,11 @@ const messages = {
   'bob-thread': [{id:'b1', sender_id:'player-bob', body:'Привет от Боба', created_at:'2026-11-23T12:00:00Z'}],
   'charlie-thread': [{id:'c1', sender_id:'player-charlie', body:'Привет от Чарли', created_at:'2026-11-23T12:00:00Z'}],
 };
+// Synthetic send confirmations for the two dialogs offered in chat; Bob's is the existing Playwright response.
+const replies = {
+  'bob-thread': {id:'b2', sender_id:'player-alice', body:'Сообщение Бобу', created_at:'2026-11-23T12:01:00Z'},
+  'charlie-thread': {id:'c2', sender_id:'player-alice', body:'Сообщение Чарли', created_at:'2026-11-23T12:01:00Z'},
+};
 const draft = {
   draft:{date:null, start:null, duration:60, ratingMin:null, ratingMax:null},
   questions:['На какую дату ищем партнёра?', 'Во сколько хотите начать?'],
@@ -87,8 +92,19 @@ export async function startServer(area) {
         return send(204, 'text/plain');
       }
       if (!chat && path === '/api/sparring/draft') return json(draft);
-      if (chat && path === '/api/sparring/conversations/bob-thread/messages') {
-        return json({message:{id:'b2', sender_id:'player-alice', body:'Сообщение Бобу', created_at:'2026-11-23T12:01:00Z'}}, 201);
+      if (!chat && path === '/api/sparring/requests') {
+        const request = {id:'request-alice', player_id:state.profile.id, status:'active',
+          start_at:'2099-01-02T16:00:00Z', end_at:'2099-01-02T17:00:00Z', duration:60,
+          rating_min:null, rating_max:null, comment:'', created_at:'2026-11-24T12:00:00Z',
+          updated_at:'2026-11-24T12:00:00Z'};
+        state.requests = [request];
+        return json({request}, 201);
+      }
+      if (chat && path.startsWith('/api/sparring/conversations/') && path.endsWith('/messages')) {
+        const id = path.split('/')[4];
+        if (state.conversations.some(conversation => conversation.id === id) && replies[id]) {
+          return json({message:replies[id]}, 201);
+        }
       }
     }
     if (req.method === 'GET') {

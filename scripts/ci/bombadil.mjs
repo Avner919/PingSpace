@@ -45,7 +45,7 @@ function docker(args, inherit) {
   return spawnSync('docker', args, inherit ? {stdio:'inherit'} : {stdio:'ignore'});
 }
 
-async function downloadBombadil(context) {
+async function downloadBombadil(context, facts) {
   let bytes;
   if (process.env.BOMBADIL_BIN) {
     try {
@@ -63,6 +63,7 @@ async function downloadBombadil(context) {
     }
   }
   check(createHash('sha256').update(bytes).digest('hex') === BOMBADIL.sha256, 'Bombadil binary checksum mismatch');
+  facts.verified = true;
   writeFileSync(join(context, 'bombadil'), bytes, {mode:0o755});
 }
 
@@ -108,7 +109,7 @@ function build(context, file, tag, message) {
   check(!result.error && result.status === 0, message);
 }
 
-function report(verdict, rows, failure, started) {
+function report(verdict, rows, failure, started, {verified = false, isolated = false} = {}) {
   const lines = ['# Bombadil report', '', `Status: ${verdict}`, ''];
   lines.push(`- Event: ${process.env.GITHUB_EVENT_NAME || 'local'}`);
   lines.push(`- Commit: ${process.env.GITHUB_SHA || 'local working tree'}`);
@@ -116,8 +117,11 @@ function report(verdict, rows, failure, started) {
     lines.push(`- GitHub run: ${process.env.GITHUB_RUN_ID} attempt ${process.env.GITHUB_RUN_ATTEMPT || '1'}`);
   }
   lines.push(`- Started (UTC): ${started}`);
-  lines.push(`- Tool: Bombadil ${BOMBADIL.version}, linux-x86_64, SHA-256 verified`);
-  lines.push('- Isolation: Docker, --network none, loopback only');
+  lines.push(`- Tool: Bombadil ${BOMBADIL.version}, linux-x86_64, ` +
+    (verified ? 'SHA-256 verified' : 'checksum not verified'));
+  lines.push(isolated
+    ? '- Isolation: Docker, --network none, loopback only'
+    : '- Isolation: not established');
   lines.push('- Scope: 02-ui v1 (chat, AI request and standard Bombadil properties)');
   lines.push(`- Limit: ${LIMIT_SECONDS}s per area; ${AREAS.length} areas`);
   lines.push('- Reproduce locally: node scripts/ci/bombadil.mjs (Docker required)');
@@ -177,7 +181,7 @@ function parseResult(result) {
   return value;
 }
 
-function runArea(area) {
+function runArea(area, facts) {
   const name = `pingspace-bombadil-${process.pid}-${area}`;
   const args = ['run', '--rm', '--name', name, '--network', 'none', '--init', '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges', '--user', 'node', '--shm-size', '1g', IMAGE_APP,
@@ -190,8 +194,13 @@ function runArea(area) {
   } finally {
     docker(['rm', '-f', name], false);
   }
-  if (result.error?.code === 'ETIMEDOUT') return failed(area, 'Container exceeded the time limit');
+  if (result.error?.code === 'ETIMEDOUT') {
+    facts.isolated = true;
+    return failed(area, 'Container exceeded the time limit');
+  }
   if (result.error) return failed(area, 'Container could not start');
+  // Docker exit status 125 means `docker run` itself failed before the container started.
+  if (result.status !== 125) facts.isolated = true;
   if (![0, 1].includes(result.status)) return failed(area, 'Container exited unexpectedly');
   const value = parseResult(result);
   if (!value.area) value.area = area;
@@ -203,16 +212,17 @@ async function host() {
   const started = new Date().toISOString();
   const context = mkdtempSync(join(tmpdir(), 'pingspace-bombadil-'));
   const rows = [];
+  const facts = {verified:false, isolated:false};
   let failure = null;
   try {
     mkdirSync(REPORT_DIR, {recursive:true});
     check(docker(['version'], false).status === 0, 'Docker is unavailable');
-    await downloadBombadil(context);
+    await downloadBombadil(context, facts);
     copySources(context);
     writeDockerfiles(context);
     build(context, 'Dockerfile.base', IMAGE_BASE, 'Docker base image build failed');
     build(context, 'Dockerfile.app', IMAGE_APP, 'Docker application image build failed');
-    for (const area of AREAS) rows.push(runArea(area));
+    for (const area of AREAS) rows.push(runArea(area, facts));
     if (!failure && rows.length !== AREAS.length) failure = 'Not every area was run';
   } catch (error) {
     failure = error instanceof SafeError ? error.message : 'Unexpected runner error';
@@ -221,7 +231,7 @@ async function host() {
     rmSync(context, {recursive:true, force:true});
     const verdict = failure || rows.some(row => row.status === 'failed') ? 'FAIL'
       : rows.some(row => row.status === 'findings') ? 'FINDINGS' : 'PASS';
-    const text = report(verdict, rows, failure, started);
+    const text = report(verdict, rows, failure, started, facts);
     writeFileSync(REPORT, text);
     summarize(verdict, rows, failure);
     if (verdict === 'FAIL') process.exitCode = 1;
