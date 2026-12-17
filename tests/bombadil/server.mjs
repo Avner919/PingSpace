@@ -100,8 +100,10 @@ export async function startServer(area) {
         state.requests = [request];
         return json({request}, 201);
       }
-      if (chat && path.startsWith('/api/sparring/conversations/') && path.endsWith('/messages')) {
-        const id = path.split('/')[4];
+      const messageRoute = chat &&
+        path.match(/^\/api\/sparring\/conversations\/([^/]+)\/messages$/);
+      if (messageRoute) {
+        const id = messageRoute[1];
         if (state.conversations.some(conversation => conversation.id === id) && replies[id]) {
           return json({message:replies[id]}, 201);
         }
