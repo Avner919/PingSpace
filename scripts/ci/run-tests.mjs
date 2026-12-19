@@ -1,13 +1,14 @@
 import {spawnSync} from 'node:child_process';
-import {globSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {join, relative, resolve} from 'node:path';
+import {globSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {join, relative, resolve, sep} from 'node:path';
 import {run} from 'node:test';
 
 const suite = process.argv[2];
 if (!['node', 'playwright'].includes(suite)) throw Error('Expected node or playwright');
 const dir = join('.artifacts', 'ci', suite);
 mkdirSync(dir, {recursive:true});
-for (const file of ['report.txt', 'summary.md']) rmSync(join(dir, file), {force:true});
+for (const file of ['report.txt', 'summary.md', 'result.json']) rmSync(join(dir, file), {force:true});
+const signalFile = resolve(dir, 'infra-signal.json');
 
 const attempts = new Map();
 function check(ok, reason) {
@@ -58,7 +59,8 @@ async function nodePass(files, selected) {
       if (!failed.has(file)) failed.set(file, []);
       failed.get(file).push({name, key});
     }
-    record(key, label(relative('.', file)) + ':' + line + ' ' + label(name), outcome, selected ? 1 : 0);
+    const fileLabel = relative('.', file).split(sep).join('/');
+    record(key, label(fileLabel) + ':' + line + ' ' + label(name), outcome, selected ? 1 : 0);
   }
   check(files.every(file => completedFiles.has(file)), 'Missing Node file results');
   check(seen.size && summary?.counts.tests === seen.size && summary.success === !failed.size,
@@ -77,11 +79,17 @@ async function nodeSuite() {
 }
 
 function playwright(list) {
-  const args = ['node_modules/@playwright/test/cli.js', 'test', '--reporter=json'];
+  const reporter = list ? 'json' : 'json,./scripts/ci/playwright-infra-reporter.mjs';
+  const args = ['node_modules/@playwright/test/cli.js', 'test', '--reporter=' + reporter];
   if (list) args.push('--list');
   const env = {...process.env, CI:'true'};
   delete env.PLAYWRIGHT_JSON_OUTPUT_FILE;
   delete env.PLAYWRIGHT_JSON_OUTPUT_NAME;
+  delete env.GOAL_LOOP_PLAYWRIGHT_SIGNAL;
+  if (!list) {
+    rmSync(signalFile, {force:true});
+    env.GOAL_LOOP_PLAYWRIGHT_SIGNAL = signalFile;
+  }
   const result = spawnSync(process.execPath, args, {env, encoding:'utf8', maxBuffer:32*1024*1024});
   check(!result.error && !result.signal && (result.status === 0 || (!list && result.status === 1)),
     'Playwright process failure');
@@ -99,7 +107,21 @@ function playwright(list) {
     for (const child of group.suites ?? []) visit(child);
   }
   visit(report);
-  return {tests, status:result.status};
+  let infrastructureFailure = false;
+  if (!list) {
+    let signal;
+    try {
+      signal = JSON.parse(readFileSync(signalFile, 'utf8'));
+    } catch {
+      throw new RunnerError('Playwright infrastructure signal unavailable');
+    }
+    check(typeof signal === 'object' && signal !== null && !Array.isArray(signal)
+      && Object.keys(signal).length === 2
+      && signal.version === 1 && typeof signal.infrastructureFailure === 'boolean',
+    'Playwright infrastructure signal invalid');
+    infrastructureFailure = signal.infrastructureFailure;
+  }
+  return {tests, status:result.status, infrastructureFailure};
 }
 
 function browserSuite() {
@@ -110,7 +132,7 @@ function browserSuite() {
       specs.filter(x => x.spec.file === 'sparring-chat.spec.mjs').length >= 3,
       'Missing browser scenarios');
   }
-  const {tests, status} = playwright(false);
+  const {tests, status, infrastructureFailure} = playwright(false);
   check(tests.size === expected.size, 'Incomplete Playwright run');
   for (const [key, {spec, test}] of tests) {
     check(expected.has(key) && [1,2].includes(test.results.length), 'Missing or unexpected browser result');
@@ -125,20 +147,45 @@ function browserSuite() {
   }
   check(status === 0 || [...attempts.values()].some(x => x.results.at(-1) !== 'passed'),
     'Playwright exited unsuccessfully');
+  return infrastructureFailure;
 }
 
 let failure;
+let infrastructureFailure = false;
 try {
   if (suite === 'node') await nodeSuite();
-  else browserSuite();
+  else infrastructureFailure = browserSuite() === true;
 } catch (error) {
   failure = error instanceof RunnerError ? error.message : 'Runner or report error';
 }
+if (infrastructureFailure && !failure) failure = 'Playwright infrastructure failure (fixture or hook)';
 
 const rows = [...attempts.values()];
 const problems = rows.filter(row => row.results[0] !== 'passed');
 const failed = problems.filter(row => row.results.at(-1) !== 'passed').length;
 const verdict = failure || failed ? 'FAIL' : problems.length ? 'WARNING' : 'PASS';
+const failureKind = failure ? 'runner' : failed > 0 ? 'tests' : 'none';
+const result = {
+  suite,
+  state: 'completed',
+  conclusion: verdict === 'FAIL' ? 'failure' : 'success',
+  verdict,
+  results: rows.length,
+  failed,
+  failureKind,
+  problems: problems.map(({title, results}) => ({
+    label: title,
+    outcomes: results.map((value, index) => (index + 1) + ': ' + value),
+  })),
+};
+const resultTemp = join(dir, 'result.json.' + process.pid + '.' + Date.now() + '.tmp');
+try {
+  writeFileSync(resultTemp, JSON.stringify(result, null, 2) + '\n', {flag:'wx'});
+  renameSync(resultTemp, join(dir, 'result.json'));
+} catch (error) {
+  rmSync(resultTemp, {force:true});
+  throw error;
+}
 const lines = [suite + ' ' + verdict + ' | results: ' + rows.length + ' | failed: ' + failed];
 if (failure) lines.push(failure);
 for (const {title, results} of problems) {

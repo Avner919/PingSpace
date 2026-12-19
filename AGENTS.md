@@ -11,6 +11,8 @@ LangWatch attributes this session's work and cost to the repository and branch i
 
 Выбери свою инструкцию — [backend](docs/agents/backend.md) или [UI](docs/agents/ui.md). Отчёт каждого исполнителя проверяет оркестратор.
 
+Порядок ручного запуска `/goal` для конкретного красного PR — [петля /goal](docs/agents/goal-loop.md).
+
 <!-- GSD:project-start source:PROJECT.md -->
 
 ## Project
