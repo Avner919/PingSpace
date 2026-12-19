@@ -43,7 +43,7 @@ npm.cmd run test:ui -- --project=mobile tests/e2e/sparring-chat.spec.mjs
 ```text
 src/booking.test.mjs
 server/api.test.mjs
-server/gemini.test.mjs
+server/deepseek.test.mjs
 server/players-store.test.mjs
 server/runtime-store.test.mjs
 server/sparring-api.test.mjs
@@ -76,17 +76,17 @@ test('all eight durations use the confirmed stepped and prorated tariff', () => 
 
 ## Mocking
 
-- В `server/gemini.test.mjs` фабрика получает замену `fetchImpl`. Сохраняйте структуру ответа поставщика, чтобы проверить разбор и нормализацию.
+- В `server/deepseek.test.mjs` фабрика получает замену `fetchImpl`. Сохраняйте структуру ответа поставщика, чтобы проверить разбор и нормализацию.
 
 ```js
 fetchImpl: async () => Response.json({
-  candidates: [{content: {parts: [{text: JSON.stringify(raw)}]}}]
+  choices: [{finish_reason: 'stop', message: {content: JSON.stringify(raw)}}]
 })
 ```
 
 - В `tests/e2e/sparring-ai.spec.mjs` перехватывайте `**/api/**` через `page.route` до `page.goto('/')`. Возвращайте `route.fulfill` для известных маршрутов и выбрасывайте ошибку при неожиданном запросе.
 - В `tests/vite.config.mjs` запускается только клиент. Сохраняйте изоляцию от облачных баз.
-- В `server/api.test.mjs` оставляйте реальную HTTP-обработку, а в `server/gemini.test.mjs` проверяйте сам парсер. Подмена сети проверяет обработку структурированных данных. Качество понимания русского текста оценивает отдельная проверка `scripts/check-gemini-live.mjs`.
+- В `server/api.test.mjs` оставляйте реальную HTTP-обработку, а в `server/deepseek.test.mjs` проверяйте сам парсер. Подмена сети проверяет обработку структурированных данных. Качество понимания русского текста оценивает отдельная проверка `scripts/check-deepseek-live.mjs`.
 
 ## Fixtures and Factories
 
@@ -99,7 +99,7 @@ const booked = (options = {}) => makeBooking({ ...base, actor: alice, bookings: 
 ```
 
 - В `src/booking.test.mjs` функция `memory()` создаёт отдельный `Map` с методами хранилища браузера.
-- В `server/gemini.test.mjs` каждый пример из `tests/fixtures/sparring-ai-cases.json` создаёт тест по `example.id`. Сравнивайте весь `draft` и число вопросов по незаполненным полям даты, начала и длительности.
+- В `server/deepseek.test.mjs` каждый пример из `tests/fixtures/sparring-ai-cases.json` создаёт тест по `example.id`. Сравнивайте весь `draft` и число вопросов по незаполненным полям даты, начала и длительности.
 
 ## Coverage
 
@@ -111,10 +111,10 @@ node --test --experimental-test-coverage src/booking.test.mjs server/*.test.mjs
 
 ## Test Types
 
-- **Unit Tests.** В `src/booking.test.mjs` проверяются тарифы и московские даты. В `server/gemini.test.mjs` проверяются ограничения времени, длительности и рейтинга.
+- **Unit Tests.** В `src/booking.test.mjs` проверяются тарифы и московские даты. В `server/deepseek.test.mjs` проверяются ограничения времени, длительности и рейтинга.
 - **Integration Tests.** В `server/sparring-api.test.mjs` проверяются владение заявкой, согласие, рекомендации, приватность диалогов и конкурентное закрытие.
 - **E2E Tests.** По `playwright.config.mjs` проекты desktop (1365 × 1000) и mobile (375 × 812) запускаются параллельно в headless-режиме. Трассировки сбоев сохраняются в `.artifacts/playwright-results/`.
-- **External Checks.** В `package.json` отдельно определены `test:postgres`, `test:sparring:live`, `test:gemini:live` и `test:sparring:browser`. Они не входят в `npm test`. Перед запуском проверяйте целевое окружение в соответствующем скрипте из `scripts/`.
+- **External Checks.** В `package.json` отдельно определены `test:postgres`, `test:sparring:live`, `test:deepseek:live` и `test:sparring:browser`. Они не входят в `npm test`. Перед запуском проверяйте целевое окружение в соответствующем скрипте из `scripts/`.
 
 ## Common Patterns
 
@@ -131,7 +131,7 @@ await expect(page.getByLabel('Пожелания AI-помощнику')).toBeVi
 
 **Error Testing**
 
-В `server/gemini.test.mjs` проверяйте статус ошибки для каждого некорректного варианта.
+В `server/deepseek.test.mjs` проверяйте статус ошибки для каждого некорректного варианта.
 
 ```js
 await assert.rejects(() => parser({...valid,...patch})('Условия игры',null),

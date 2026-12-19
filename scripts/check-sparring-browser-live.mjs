@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {chromium,expect} from '@playwright/test';
 const base=process.env.PINGSPACE_TEST_URL||'http://127.0.0.1:5180';
 const errors=[],checks=[];let browser,fixturesCreated=false;
-function fixtures(...args){execFileSync(process.execPath,['scripts/check-sparring-live.mjs',...args],{stdio:'inherit',windowsHide:true});}
+function fixtures(...args){execFileSync(process.execPath,['scripts/check-sparring-live.mjs',...args],{stdio:'ignore',windowsHide:true});}
 async function login(page,account){
  await page.goto(base);
  await page.getByRole('button',{name:'Войти',exact:true}).click();
@@ -39,20 +39,22 @@ try{
  const desktop=await browser.newContext({viewport:{width:1365,height:1000}});
  const mobile=await browser.newContext({viewport:{width:375,height:812}});
  const a=await desktop.newPage(),b=await mobile.newPage();
- for(const page of [a,b])page.on('pageerror',error=>errors.push(error.message));
+ for(const page of [a,b])page.on('pageerror',()=>errors.push('pageerror'));
  await login(a,fixture.accounts[0]);await login(b,fixture.accounts[1]);checks.push('independent browser login');
  if(process.env.PINGSPACE_TEST_AI==='1'){
-  let result,status;
+  let response;
   for(let attempt=0;attempt<2;attempt++){
-   const response=await desktop.request.post(base+'/api/sparring/draft',{headers:{Origin:base,'X-PingSpace-Client':'1'},data:{text:fixture.date+' в 19:00 на полтора часа, рейтинг партнёра от 700 до 1000',expectedUserId:fixture.accounts[0].id},timeout:30000});
-   status=response.status();result=await response.json();if(status!==503)break;
+   response=await desktop.request.post(base+'/api/sparring/draft',{headers:{Origin:base,'X-PingSpace-Client':'1'},data:{text:fixture.date+' в 19:00 на полтора часа, рейтинг партнёра от 700 до 1000',expectedUserId:fixture.accounts[0].id},timeout:30000});
+   if(response.status()!==503)break;
   }
+  const status=response.status();
   if(status===200){
+   const result=await response.json();
    assert.deepEqual(result.draft,{date:fixture.date,start:1140,duration:90,ratingMin:700,ratingMax:1000});
-   checks.push('deployed Gemini API parses real text with server-only credentials');
+   checks.push('DeepSeek draft endpoint returned all five expected fields');
   }else{
-   process.exitCode=1;console.error('FAIL: deployed Gemini',status,result.error);
-   checks.push('FAIL: deployed Gemini HTTP '+status+'; manual flow checked separately');
+   process.exitCode=1;console.error('FAIL: DeepSeek draft HTTP',status);
+   checks.push('FAIL: DeepSeek draft HTTP '+status+'; manual flow checked separately');
   }
  }
 
@@ -79,8 +81,7 @@ try{
  checks.push('bidirectional persisted chat and escaped HTML');
  const bounds=await b.getByRole('dialog').boundingBox();assert.ok(bounds&&bounds.x>=0&&bounds.x+bounds.width<=375);
  await mkdir('.artifacts',{recursive:true});
- await a.screenshot({path:'.artifacts/sparring-acceptance-desktop.png'});
- await b.screenshot({path:'.artifacts/sparring-acceptance-mobile.png'});
+ // Both pages show private messages here. Keep only the check results.
  await b.reload();await expect(b.getByRole('button',{name:'Выйти из аккаунта'})).toBeVisible({timeout:20000});
  await b.getByRole('button',{name:'Найти партнёра',exact:true}).click();
  await expect(b.getByRole('button',{name:'Закрыть заявку',exact:true})).toBeVisible({timeout:20000});
@@ -94,9 +95,15 @@ try{
  await expect(b.getByRole('log')).toContainText(text,{timeout:20000});
  checks.push('session survives reload, closure removes recommendation and preserves chat');
  assert.deepEqual(errors,[]);
- await writeFile('.artifacts/sparring-acceptance.json',JSON.stringify({base,checkedAt:new Date().toISOString(),checks,pageErrors:errors},null,2));
- console.log((process.exitCode?'FAIL (AI); manual flow passed: ':'PASS: ')+'desktop + mobile real browser acceptance ('+base+')');
+ await writeFile('.artifacts/sparring-acceptance.json',JSON.stringify({checkedAt:new Date().toISOString(),checks,pageErrors:errors},null,2));
+ console.log((process.exitCode?'FAIL (DeepSeek), manual flow passed: ':'PASS: ')+'desktop + mobile real browser acceptance');
+}catch{
+ // Playwright and assertion errors can include credentials, chat text or API responses.
+ process.exitCode=1;
+ console.error('FAIL: browser acceptance after',checks.length,'completed checks');
 }finally{
- if(browser)await browser.close();
- if(fixturesCreated)fixtures('--cleanup');
+ try{await browser?.close();}catch{process.exitCode=1;console.error('FAIL: browser shutdown');}
+ try{if(fixturesCreated)fixtures('--cleanup');}catch{
+  process.exitCode=1;console.error('FAIL: fixture cleanup. Retry node scripts/check-sparring-live.mjs --cleanup');
+ }
 }

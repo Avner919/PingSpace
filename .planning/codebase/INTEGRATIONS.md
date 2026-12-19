@@ -8,10 +8,10 @@ last_mapped_at: 2026-12-15
 
 ## APIs & External Services
 
-**Google Gemini**
-- `server/gemini.mjs` отправляет текст заявки, московскую дату и время и рейтинг автора в `generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`. Используется POST через fetch с заголовком `x-goog-api-key` и таймаутом 15 секунд.
-- Задайте `GEMINI_API_KEY` для разбора текста. Переменная `GEMINI_MODEL` переопределяет модель `gemini-3.1-flash-lite` в `server/gemini.mjs`.
-- Ответ ограничен схемой JSON для даты, начала, длительности и границ рейтинга. `server/gemini.mjs` нормализует поля, а `server/sparring.mjs` отделяет черновик от публикации. При отсутствии ключа API возвращает 503 и предлагает ручной ввод.
+**DeepSeek**
+- `server/deepseek.mjs` отправляет текст, рейтинг и московскую дату и время по POST на `https://api.deepseek.com/chat/completions`. Ключ передаётся только в заголовке Authorization Bearer. Перенаправления запрещены. Таймаут в 15 секунд включает чтение ответа.
+- Сервер читает `DEEPSEEK_API_KEY` и необязательную `DEEPSEEK_MODEL` при разборе. По умолчанию используется `deepseek-flash` без потока и режима рассуждений, с JSON-ответом и лимитом 600 токенов.
+- При `finish_reason=stop` парсер проверяет пять полей в `choices[0].message.content` и формирует вопросы локально. Некорректный ответ даёт 502, отсутствие ключа или отказ сервиса даёт 503. Ручная заявка доступна в обоих случаях. Публикация требует отдельного согласия.
 
 **Supabase REST**
 - `server/players-store.mjs` обращается к `/rest/v1/players` с таймаутом 8 секунд. `server/sparring-store.mjs` обращается к таблицам заявок и чата через `/rest/v1/` с таймаутом 10 секунд.
@@ -45,7 +45,7 @@ last_mapped_at: 2026-12-15
 - Внешняя система сбора ошибок в `package.json` и `api/index.mjs` не обнаружена.
 
 **Logs**
-- `api/index.mjs` и `server/postgres-store.mjs` пишут ошибки подключения в console.error. `server/api.mjs` журналирует неожиданные исключения. `server/gemini.mjs` выводит HTTP-статус и статус провайдера через console.warn.
+- `api/index.mjs` и `server/postgres-store.mjs` пишут ошибки подключения в console.error. `server/api.mjs` журналирует неожиданные исключения. `server/deepseek.mjs` выводит HTTP-статус и статус провайдера через console.warn.
 
 ## CI/CD & Deployment
 
@@ -60,10 +60,10 @@ last_mapped_at: 2026-12-15
 **Required env vars**
 - `DATABASE_URL` обязателен для рабочего API. На Vercel `api/index.mjs` вызывает `server/postgres-store.mjs` с настройками процесса. Для локального запуска `server/runtime-store.mjs` читает только параметр подключения.
 - Для профилей и спаррингов `server/players-store.mjs` ожидает `SUPABASE_URL` и `SUPABASE_SECRET_KEY` либо резервный `SUPABASE_SERVICE_ROLE_KEY`. Без них операции профиля и спаррингов недоступны, бронирования работают независимо.
-- Для черновиков нужен `GEMINI_API_KEY` в `server/gemini.mjs`. Для явного адреса приложения используйте `PINGSPACE_PUBLIC_ORIGIN` в `server/api.mjs`.
+- Для черновиков нужен `DEEPSEEK_API_KEY` в `server/deepseek.mjs`. Для явного адреса приложения используйте `PINGSPACE_PUBLIC_ORIGIN` в `server/api.mjs`.
 
 **Secrets location**
-- Настройки читаются из окружения процесса. При локальном поиске `server/runtime-store.mjs`, `server/players-store.mjs` и `server/gemini.mjs` проверяют `.env.local`, затем `.env.vercel.local`. Храните ключи на сервере.
+- Настройки читаются из окружения процесса. При локальном поиске `server/runtime-store.mjs`, `server/players-store.mjs` и `server/deepseek.mjs` проверяют `.env.local`, затем `.env.vercel.local`. Храните ключи на сервере.
 
 ## Webhooks & Callbacks
 
@@ -71,7 +71,7 @@ last_mapped_at: 2026-12-15
 - Входящие вебхуки в маршрутах `server/api.mjs` не обнаружены.
 
 **Outgoing**
-- Исходящие вебхуки не обнаружены. `server/gemini.mjs`, `server/players-store.mjs` и `server/sparring-store.mjs` ожидают ответы внешних API в рамках запроса.
+- Исходящие вебхуки не обнаружены. `server/deepseek.mjs`, `server/players-store.mjs` и `server/sparring-store.mjs` ожидают ответы внешних API в рамках запроса.
 
 ---
 

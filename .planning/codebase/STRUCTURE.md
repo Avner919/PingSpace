@@ -37,7 +37,7 @@ PingSpace/
 - `src/components/` содержит `src/components/PlayerOnboarding.jsx` и `src/components/SparringPanel.jsx`. Элементы общего назначения лежат уровнем ниже в `src/components/ui/`.
 - `server/` содержит фабрику `server/api.mjs`, автономный запуск `server/start.mjs` и адаптеры данных. В `api/index.mjs` находится только точка входа Vercel с инициализацией зависимостей.
 - `supabase/README.md` сопровождает `supabase/migrations/20261121090000_create_players.sql` и `supabase/migrations/20261123114630_add_sparring_requests_and_chat.sql`.
-- `scripts/migrate-to-postgres.mjs` и `scripts/check-postgres.mjs` относятся к основной базе. Для проверок подключённых сервисов выделены `scripts/check-gemini-live.mjs`, `scripts/check-sparring-live.mjs` и `scripts/check-sparring-browser-live.mjs`.
+- `scripts/migrate-to-postgres.mjs` и `scripts/check-postgres.mjs` относятся к основной базе. Для проверок подключённых сервисов выделены `scripts/check-deepseek-live.mjs`, `scripts/check-sparring-live.mjs` и `scripts/check-sparring-browser-live.mjs`.
 - `product/product-overview.md`, `product/product-roadmap.md` и `product/data-shape/data-shape.md` описывают продукт. Технические материалы в корне включают `architecture.md`, `PROFILE-REGISTRATION.md` и `sparring-implementation.md`.
 
 ## Key File Locations
@@ -58,7 +58,7 @@ PingSpace/
 
 - `src/booking.mjs` содержит функции календаря и операций с бронями. Проверяйте оба адаптера в `server/store.mjs` и `server/postgres-store.mjs`.
 - `server/players-store.mjs` отвечает за профили. `server/sparring.mjs` связывает их с заявками и разговорами через `server/sparring-store.mjs`.
-- `server/gemini.mjs` реализует разбор текста черновика.
+- `server/deepseek.mjs` реализует разбор текста черновика.
 
 **Testing**
 

@@ -18,7 +18,7 @@ vite.config.js | server/start.mjs | api/index.mjs
                    ↓
               server/api.mjs
              /       |         \
-  учётные записи   игроки       спарринги → server/gemini.mjs
+  учётные записи   игроки       спарринги → server/deepseek.mjs
   бронирования       |             |
        ↓             ↓             ↓
    PostgreSQL       Supabase REST API
@@ -62,7 +62,7 @@ React SPA обращается к единому HTTP API на Node.js. Фабр
 ### Sparring and Chat
 
 1. `src/components/SparringPanel.jsx` запрашивает список и отдельно сообщения выбранного диалога через `src/auth.mjs`.
-2. `server/api.mjs:56` направляет запрос черновика в `sparring.draft` с отдельным ограничением частоты. Парсер создаётся в `server/gemini.mjs`.
+2. `server/api.mjs:56` направляет запрос черновика в `sparring.draft` с отдельным ограничением частоты. Парсер создаётся в `server/deepseek.mjs`.
 3. Публикация проходит через отдельный маршрут `server/api.mjs:57`. `server/sparring.mjs` проверяет профиль, согласие, время, длительность и рейтинг.
 4. `server/api.mjs:60` передаёт открытие разговора в сервис. Доступ к данным сосредоточен в `server/sparring-store.mjs`.
 

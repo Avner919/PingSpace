@@ -17,7 +17,7 @@ last_mapped_at: 2026-12-15
 **Functions**
 
 - Начинайте имя операции с глагола в camelCase, например `getPlayer`, `savePlayer`, `publishSparring` в `src/auth.mjs`.
-- Для фабрик используйте префикс `create`, как в `createApi` из `server/api.mjs` и `createGeminiParser` из `server/gemini.mjs`.
+- Для фабрик используйте префикс `create`, как в `createApi` из `server/api.mjs` и `createDeepSeekParser` из `server/deepseek.mjs`.
 
 **Variables**
 
@@ -66,13 +66,13 @@ last_mapped_at: 2026-12-15
 
 ## Comments
 
-- Поясняйте границы проверок, как в `server/gemini.test.mjs`, или причину изоляции окружения, как в `tests/vite.config.mjs`.
+- Поясняйте границы проверок, как в `server/deepseek.test.mjs`, или причину изоляции окружения, как в `tests/vite.config.mjs`.
 - Регулярное применение JSDoc или TSDoc в `server/api.mjs` и `src/components/SparringPanel.jsx` не обнаружено.
 
 ## Function Design
 
 - **Size.** Выделяйте отдельную функцию для каждой операции. В `src/auth.mjs` обёртки определяют маршрут и аргументы, общий транспорт сосредоточен в `request`.
-- **Parameters.** Передавайте зависимости объектом опций. `createApi` в `server/api.mjs` принимает часы `now`, хранилища и параметры Gemini.
+- **Parameters.** Передавайте зависимости объектом опций. `createApi` в `server/api.mjs` принимает часы `now`, хранилища и параметры DeepSeek.
 - **Return Values.** В `src/components/SparringPanel.jsx` функция `perform` возвращает данные при успехе и `null` при ошибке или занятом обработчике.
 - Для периодических запросов в `src/components/SparringPanel.jsx` сверяйте версию ответа и выбранный диалог. При очистке эффекта остановите таймер и увеличьте версию.
 

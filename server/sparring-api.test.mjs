@@ -19,11 +19,11 @@ function repository(){
   async sendMessage(row){messages.set(row.id,row);return row;}
  };
 }
-async function fixture(t,clock=now,gemini){
+async function fixture(t,clock=now,deepseek){
  const profiles=new Map();const repo=repository();
  const rows=repo.candidates;repo.candidates=async()=> (await rows()).map(r=>({...r,player:[...profiles.values()].find(p=>p.id===r.player_id)}));repo.player=async id=>[...profiles.values()].find(p=>p.id===id)||null;
  const players={find:async accountId=>profiles.get(accountId)||null};
- const api=createApi({dbPath:':memory:',now:clock,players,sparringRepository:repo,gemini});
+ const api=createApi({dbPath:':memory:',now:clock,players,sparringRepository:repo,deepseek});
  const server=createServer((req,res)=>void api.handle(req,res));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
  t.after(async()=>{await new Promise(r=>server.close(r));api.close();});
@@ -94,23 +94,80 @@ test('only recommended partners can start a private conversation and outsiders c
  assert.equal((await outsider.call('/api/sparring')).data.conversations.length,0);
 });
 
-function geminiResponse(value){return {key:'test-key',fetchImpl:async(url,options)=>{
- assert.equal(new URL(url).hostname,'generativelanguage.googleapis.com');assert.equal(new URL(url).searchParams.has('key'),false);assert.equal(options.headers['x-goog-api-key'],'test-key');
+function deepseekResponse(value){return {key:'test-key',fetchImpl:async(url,options)=>{
+ assert.equal(url,'https://api.deepseek.com/chat/completions');
+ assert.equal(new URL(url).searchParams.has('key'),false);
+ assert.equal(options.headers.Authorization,'Bearer test-key');
+ assert.equal(options.method,'POST');
+ assert.equal(options.headers['Content-Type'],'application/json');
  assert.ok(!options.body.includes('Private Name'));assert.ok(!options.body.includes('example.test'));assert.ok(options.body.includes('2030-01-01'));
- return Response.json({candidates:[{content:{parts:[{text:JSON.stringify(value)}]}}]});}};}
-test('Gemini draft extracts only validated conditions and never publishes automatically',async t=>{
- const f=await fixture(t,now,geminiResponse({date:'2030-01-02',start:1140,duration:90,ratingMin:700,ratingMax:1000,player_id:'forged'})),a=await f.player('alice');
+ const body=JSON.parse(options.body);
+ assert.equal(body.model,'deepseek-flash');
+ assert.equal(body.stream,false);
+ assert.deepEqual(body.response_format,{type:'json_object'});
+ assert.deepEqual(body.thinking,{type:'disabled'});
+ assert.deepEqual(body.messages.map(m=>m.role),['system','user']);
+ return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(value)}}]});}};}
+test('DeepSeek draft extracts only validated conditions and never publishes automatically',async t=>{
+ const f=await fixture(t,now,deepseekResponse({date:'2030-01-02',start:1140,duration:90,ratingMin:700,ratingMax:1000,player_id:'forged'})),a=await f.player('alice');
  const result=await a.call('/api/sparring/draft',{text:'Завтра в 19:00 полтора часа, рейтинг 700–1000',expectedUserId:a.user.id});assert.equal(result.status,200);assert.equal(result.data.draft.date,'2030-01-02');assert.equal(result.data.draft.start,1140);assert.equal(result.data.draft.player_id,undefined);assert.deepEqual(result.data.questions,[]);assert.equal((await a.call('/api/sparring')).data.requests.length,0);
 });
-test('ambiguous Gemini draft asks for missing fields without inventing a date or start',async t=>{
- const f=await fixture(t,now,geminiResponse({date:null,start:null,duration:60,ratingMin:null,ratingMax:null})),a=await f.player('alice');const result=await a.call('/api/sparring/draft',{text:'Час игры с партнёром',expectedUserId:a.user.id});assert.equal(result.status,200);assert.equal(result.data.draft.date,null);assert.equal(result.data.draft.start,null);assert.ok(result.data.questions.length>=2);
+test('ambiguous DeepSeek draft asks for missing fields without inventing a date or start',async t=>{
+ const f=await fixture(t,now,deepseekResponse({date:null,start:null,duration:60,ratingMin:null,ratingMax:null})),a=await f.player('alice');const result=await a.call('/api/sparring/draft',{text:'Час игры с партнёром',expectedUserId:a.user.id});assert.equal(result.status,200);assert.equal(result.data.draft.date,null);assert.equal(result.data.draft.start,null);assert.ok(result.data.questions.length>=2);
 });
-test('malformed Gemini conditions are rejected and manual requests still work during provider failure',async t=>{
- const f=await fixture(t,now,geminiResponse({date:'2030-01-02',start:1140,duration:90,ratingMin:1700,ratingMax:null})),a=await f.player('alice');
+test('malformed DeepSeek conditions are rejected and manual requests still work during provider failure',async t=>{
+ const f=await fixture(t,now,deepseekResponse({date:'2030-01-02',start:1140,duration:90,ratingMin:1700,ratingMax:null})),a=await f.player('alice');
  assert.equal((await a.call('/api/sparring/draft',{text:'Игра завтра',expectedUserId:a.user.id})).status,502);await publish(a);assert.equal((await a.call('/api/sparring')).data.requests.length,1);
 });
-test('Gemini transport errors return a safe retryable error without leaking upstream details',async t=>{
+test('DeepSeek transport errors return a safe retryable error without leaking upstream details',async t=>{
  const f=await fixture(t,now,{key:'test',fetchImpl:async()=>{throw Error('private upstream credentials');}}),a=await f.player('alice');const result=await a.call('/api/sparring/draft',{text:'Игра завтра',expectedUserId:a.user.id});assert.equal(result.status,503);assert.ok(!JSON.stringify(result.data).includes('private'));assert.equal((await a.call('/api/sparring')).data.requests.length,0);
+});
+
+test('DeepSeek failure leaves manual publication, chat and booking available in one session',async t=>{
+ let calls=0;
+ const f=await fixture(t,now,{key:'test',fetchImpl:async()=>{calls++;throw Error('offline');}});
+ const a=await f.player('alice'),b=await f.player('bob');
+ const expectedUserId=a.user.id;
+ const result=await a.call('/api/sparring/draft',{text:'Игра завтра',expectedUserId});
+ assert.equal(result.status,503);
+ assert.equal(result.data.error,'DeepSeek временно недоступен. Попробуйте позже или заполните форму вручную.');
+ await publish(a);
+ const partner=await publish(b);
+ const opened=await a.call('/api/sparring/conversations',{requestId:partner.id,expectedUserId});
+ assert.equal(opened.status,201);
+ const path='/api/sparring/conversations/'+opened.data.conversation.id+'/messages';
+ assert.equal((await a.call(path,{text:'Играем?',expectedUserId})).status,201);
+ const received=await b.call(path);
+ assert.equal(received.status,200);
+ assert.equal(received.data.messages[0].body,'Играем?');
+ const booked=await a.call('/api/bookings',{date:'2030-01-02',tables:[1],start:1140,duration:90,expectedUserId});
+ assert.equal(booked.status,201);
+ assert.deepEqual(booked.data.booking.tables,[1]);
+ assert.equal(calls,1);
+});
+
+for(const [reason,content] of [
+ ['stop','   '],
+ ['length',JSON.stringify({date:'2030-01-02',start:1140,duration:90,ratingMin:null,ratingMax:null})]
+])test('DeepSeek rejects '+(reason==='stop'?'blank content at stop':'valid JSON at length'),async t=>{
+ const f=await fixture(t,now,{key:'test',fetchImpl:async()=>Response.json({choices:[{finish_reason:reason,message:{content}}]})});
+ const a=await f.player('alice');
+ const result=await a.call('/api/sparring/draft',{text:'Игра завтра',expectedUserId:a.user.id});
+ assert.equal(result.status,502);
+ assert.deepEqual(result.data,{error:'Помощник не смог разобрать запрос. Уточните пожелания или заполните форму вручную.'});
+ assert.equal((await a.call('/api/sparring')).data.requests.length,0);
+});
+
+test('missing DeepSeek key skips the network and leaves manual publication available',async t=>{
+ let calls=0;
+ const f=await fixture(t,now,{key:'',fetchImpl:async()=>{calls++;throw Error('unexpected network call');}});
+ const a=await f.player('alice');
+ const result=await a.call('/api/sparring/draft',{text:'Игра завтра',expectedUserId:a.user.id});
+ assert.equal(result.status,503);
+ assert.equal(result.data.error,'DeepSeek временно недоступен. Попробуйте позже или заполните форму вручную.');
+ await publish(a);
+ assert.equal((await a.call('/api/sparring')).data.requests.length,1);
+ assert.equal(calls,0);
 });
 
 test('closing an already closed request returns the same closed request',async t=>{
