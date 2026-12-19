@@ -13,7 +13,7 @@
     "admin": "node server/admin.mjs",
     "test:sparring:live": "node scripts/check-sparring-live.mjs",
     "test:ui": "playwright test",
-    "test:gemini:live": "node scripts/check-gemini-live.mjs",
+    "test:deepseek:live": "node scripts/check-deepseek-live.mjs",
     "test:sparring:browser": "node scripts/check-sparring-browser-live.mjs"
   },
   "dependencies": {
