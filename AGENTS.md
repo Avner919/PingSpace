@@ -54,7 +54,7 @@ PingSpace помогает игрокам в настольный теннис �
 - HTTP API реализован функцией `createApi` в `server/api.mjs`. Внедряйте хранилища при создании обработчика.
 - `npm test` запускает встроенный раннер Node для `src/booking.test.mjs` и `server/*.test.mjs` согласно `package.json`.
 - `@playwright/test` 1.65.1 запускает `tests/e2e/` через `npm run test:ui`. В `playwright.config.mjs` заданы мобильный и настольный размеры окна и канал Chrome.
-- Для браузерных тестов используйте отдельный сервер `tests/vite.config.mjs` без облачных хранилищ. Проверки внешних сервисов вынесены в `scripts/check-postgres.mjs`, `scripts/check-gemini-live.mjs`, `scripts/check-sparring-live.mjs` и `scripts/check-sparring-browser-live.mjs`.
+- Для браузерных тестов используйте отдельный сервер `tests/vite.config.mjs` без облачных хранилищ. Проверки внешних сервисов вынесены в `scripts/check-postgres.mjs`, `scripts/check-deepseek-live.mjs`, `scripts/check-sparring-live.mjs` и `scripts/check-sparring-browser-live.mjs`.
 - Vite 6.4.6, `@vitejs/plugin-react` 4.7.0 и `@tailwindcss/vite` 4.3.5 подключены в `vite.config.js`. Tailwind CSS 4.3.5 обрабатывает `src/index.css`.
 - Команды `npm run dev` и `npm run preview` подключают API через один плагин в `vite.config.js`. Обе команды инициализируют PostgreSQL.
 
@@ -63,7 +63,7 @@ PingSpace помогает игрокам в настольный теннис �
 - Radix UI 1.8.1 предоставляет Dialog и Slot в `src/components/ui/dialog.jsx` и `src/components/ui/button.jsx`. Варианты кнопки задаёт class-variance-authority 0.7.1.
 - Для объединения классов используйте `cn` из `src/lib/utils.js`, где подключены clsx 2.1.1 и tailwind-merge 3.7.0. Иконки в `src/App.jsx` предоставляет lucide-react 0.468.0.
 - `@neondatabase/serverless` 1.2.1 и ws 8.23.0 обеспечивают подключение к Neon в `server/postgres-store.mjs`. В `package-lock.json` также есть pg 8.23.1. Рабочий Pool импортируется из пакета Neon.
-- Для Supabase и Gemini используйте встроенный fetch с подменяемым `fetchImpl` по образцу `server/players-store.mjs`, `server/sparring-store.mjs` и `server/gemini.mjs`.
+- Для Supabase и DeepSeek используйте встроенный fetch с подменяемым `fetchImpl` по образцу `server/players-store.mjs`, `server/sparring-store.mjs` и `server/deepseek.mjs`.
 
 ## Configuration
 
@@ -90,7 +90,7 @@ PingSpace помогает игрокам в настольный теннис �
 - Для примитивов интерфейса используйте строчные имена, как `src/components/ui/button.jsx` и `src/components/ui/dialog.jsx`.
 - Для серверных модулей используйте kebab-case и расширение `.mjs`, как в `server/runtime-store.mjs`. Тест рядом с ним называется `server/runtime-store.test.mjs`.
 - Начинайте имя операции с глагола в camelCase, например `getPlayer`, `savePlayer`, `publishSparring` в `src/auth.mjs`.
-- Для фабрик используйте префикс `create`, как в `createApi` из `server/api.mjs` и `createGeminiParser` из `server/gemini.mjs`.
+- Для фабрик используйте префикс `create`, как в `createApi` из `server/api.mjs` и `createDeepSeekParser` из `server/deepseek.mjs`.
 - Для констант используйте `COOKIE_NAME` в `server/api.mjs` и `DURATIONS` в `src/booking.mjs` как образцы.
 - Сохраняйте границы форматов. В `src/components/SparringPanel.jsx` функция `edit` переносит `row.rating_min` в `ratingMin` и преобразует `start_at` в московское время.
 - В `src/components/SparringPanel.jsx` состояние и сеттер образуют пары `thread/setThread` и `messages/setMessages`.
@@ -120,13 +120,13 @@ PingSpace помогает игрокам в настольный теннис �
 
 ## Comments
 
-- Поясняйте границы проверок, как в `server/gemini.test.mjs`, или причину изоляции окружения, как в `tests/vite.config.mjs`.
+- Поясняйте границы проверок, как в `server/deepseek.test.mjs`, или причину изоляции окружения, как в `tests/vite.config.mjs`.
 - Регулярное применение JSDoc или TSDoc в `server/api.mjs` и `src/components/SparringPanel.jsx` не обнаружено.
 
 ## Function Design
 
 - **Size.** Выделяйте отдельную функцию для каждой операции. В `src/auth.mjs` обёртки определяют маршрут и аргументы, общий транспорт сосредоточен в `request`.
-- **Parameters.** Передавайте зависимости объектом опций. `createApi` в `server/api.mjs` принимает часы `now`, хранилища и параметры Gemini.
+- **Parameters.** Передавайте зависимости объектом опций. `createApi` в `server/api.mjs` принимает часы `now`, хранилища и параметры DeepSeek.
 - **Return Values.** В `src/components/SparringPanel.jsx` функция `perform` возвращает данные при успехе и `null` при ошибке или занятом обработчике.
 - Для периодических запросов в `src/components/SparringPanel.jsx` сверяйте версию ответа и выбранный диалог. При очистке эффекта остановите таймер и увеличьте версию.
 

@@ -35,7 +35,7 @@ last_mapped_at: 2026-12-15
 **Testing**
 - `npm test` запускает встроенный раннер Node для `src/booking.test.mjs` и `server/*.test.mjs` согласно `package.json`.
 - `@playwright/test` 1.65.1 запускает `tests/e2e/` через `npm run test:ui`. В `playwright.config.mjs` заданы мобильный и настольный размеры окна и канал Chrome.
-- Для браузерных тестов используйте отдельный сервер `tests/vite.config.mjs` без облачных хранилищ. Проверки внешних сервисов вынесены в `scripts/check-postgres.mjs`, `scripts/check-gemini-live.mjs`, `scripts/check-sparring-live.mjs` и `scripts/check-sparring-browser-live.mjs`.
+- Для браузерных тестов используйте отдельный сервер `tests/vite.config.mjs` без облачных хранилищ. Проверки внешних сервисов вынесены в `scripts/check-postgres.mjs`, `scripts/check-deepseek-live.mjs`, `scripts/check-sparring-live.mjs` и `scripts/check-sparring-browser-live.mjs`.
 
 **Build/Dev**
 - Vite 6.4.6, `@vitejs/plugin-react` 4.7.0 и `@tailwindcss/vite` 4.3.5 подключены в `vite.config.js`. Tailwind CSS 4.3.5 обрабатывает `src/index.css`.
@@ -49,7 +49,7 @@ last_mapped_at: 2026-12-15
 
 **Infrastructure**
 - `@neondatabase/serverless` 1.2.1 и ws 8.23.0 обеспечивают подключение к Neon в `server/postgres-store.mjs`. В `package-lock.json` также есть pg 8.23.1. Рабочий Pool импортируется из пакета Neon.
-- Для Supabase и Gemini используйте встроенный fetch с подменяемым `fetchImpl` по образцу `server/players-store.mjs`, `server/sparring-store.mjs` и `server/gemini.mjs`.
+- Для Supabase и DeepSeek используйте встроенный fetch с подменяемым `fetchImpl` по образцу `server/players-store.mjs`, `server/sparring-store.mjs` и `server/deepseek.mjs`.
 
 ## Configuration
 
