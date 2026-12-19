@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {dayList} from '../../src/booking.mjs';
 async function open(page,draftStatus,draftResponse){
  const state={needsProfile:false,profile:{id:'player-alice',nickname:'alice',rating:null},requests:[],recommendations:[],conversations:[]};
  let published=null;
@@ -20,10 +21,10 @@ async function open(page,draftStatus,draftResponse){
  return ()=>published;
 }
 test('provider failure leaves the manual request form usable',async({page})=>{
- const published=await open(page,503,{error:'Gemini временно недоступен. Заполните форму вручную.'});
+ const published=await open(page,503,{error:'DeepSeek временно недоступен. Попробуйте позже или заполните форму вручную.'});
  await page.getByLabel('Пожелания AI-помощнику').fill('Завтра вечером');
  await page.getByRole('button',{name:'Подобрать условия с AI',exact:true}).click();
- await expect(page.getByRole('alert')).toContainText('Заполните форму вручную');
+ await expect(page.getByRole('alert')).toHaveText('DeepSeek временно недоступен. Попробуйте позже или заполните форму вручную.');
  await page.getByLabel('Дата спарринга',{exact:true}).selectOption({index:2});
  await page.getByLabel('Начало спарринга',{exact:true}).fill('19:00');
  await page.locator('#sparring-duration').selectOption('60');
@@ -41,4 +42,41 @@ test('incomplete AI draft asks for details without publishing a request',async({
  await expect(page.getByLabel('Начало спарринга',{exact:true})).toHaveValue('');
  await expect(page.getByRole('button',{name:'Опубликовать заявку',exact:true})).toBeDisabled();
  expect(published()).toBeNull();
+});
+test('a complete draft publishes edited conditions only after consent and submission',async({page})=>{
+ const [,tomorrow,next]=dayList();
+ const draft={date:tomorrow.key,start:1080,duration:60,ratingMin:700,ratingMax:1000};
+ const published=await open(page,200,{draft,questions:[]});
+ const consent=page.locator('.sparring-consent input');
+ const submit=page.getByRole('button',{name:'Опубликовать заявку',exact:true});
+ const date=page.getByLabel('Дата спарринга',{exact:true});
+ const time=page.getByLabel('Начало спарринга',{exact:true});
+ const duration=page.locator('#sparring-duration');
+ const min=page.getByLabel('Минимальный рейтинг партнёра',{exact:true});
+ const max=page.getByLabel('Максимальный рейтинг партнёра',{exact:true});
+
+ await page.getByLabel('Пожелания AI-помощнику').fill('Завтра в 18:00 на час, рейтинг 700–1000');
+ await page.getByRole('button',{name:'Подобрать условия с AI',exact:true}).click();
+ await expect(date).toHaveValue(tomorrow.key);
+ await expect(time).toHaveValue('18:00');
+ await expect(duration).toHaveValue('60');
+ await expect(min).toHaveValue('700');
+ await expect(max).toHaveValue('1000');
+ await expect(consent).not.toBeChecked();
+ await expect(submit).toBeDisabled();
+ expect(published()).toBeNull();
+
+ await date.selectOption(next.key);
+ await time.fill('19:30');
+ await duration.selectOption('90');
+ await min.fill('750');
+ await max.fill('950');
+ await expect(submit).toBeDisabled();
+ expect(published()).toBeNull();
+ await consent.check();
+ await expect(submit).toBeEnabled();
+ expect(published()).toBeNull();
+ await submit.click();
+ await expect(page.getByRole('status')).toContainText('Заявка сохранена');
+ expect(published()).toMatchObject({date:next.key,start:1170,duration:90,ratingMin:'750',ratingMax:'950',consent:true,expectedUserId:'account-alice'});
 });
