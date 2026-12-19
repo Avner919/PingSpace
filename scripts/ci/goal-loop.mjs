@@ -159,8 +159,8 @@ function sanitizeText(value) {
   text = text.replace(/\s+/gu, ' ').trim();
   text = text.replace(/\b(Bearer|Basic)\s+[^\s,;]+/gi, '$1 redacted');
   text = text.replace(/([^\s?#]+)\?[^\s#]*=[^\s#]*/gu, '$1?redacted');
-  text = text.replace(EMAIL_LIKE, 'redacted');
   text = text.replace(/\S+/gu, token => {
+    if (EMAIL_LIKE.test(token)) return 'redacted';
     // Keep the safe name produced by a named rule; only the value was replaced.
     const named = /^([A-Za-z_][A-Za-z0-9_-]*)([=:])(redacted)?$/u.exec(token);
     if (named && isCredentialName(named[1])) return token;
