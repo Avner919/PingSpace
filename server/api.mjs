@@ -2,12 +2,12 @@ import { resolve } from 'node:path';
 import { createStore, ApiError } from './store.mjs';
 import { createPlayersStore } from './players-store.mjs';
 import { createSparringService } from './sparring.mjs';
-import {createGeminiParser} from './gemini.mjs';
+import {createDeepSeekParser} from './deepseek.mjs';
 export const COOKIE_NAME = 'pingspace_session';
-export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '.data', 'pingspace.sqlite'), now, store: suppliedStore, publicOrigin = process.env.PINGSPACE_PUBLIC_ORIGIN, players = createPlayersStore(), sparringRepository, gemini } = {}) {
+export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '.data', 'pingspace.sqlite'), now, store: suppliedStore, publicOrigin = process.env.PINGSPACE_PUBLIC_ORIGIN, players = createPlayersStore(), sparringRepository, deepseek } = {}) {
   const store = suppliedStore || createStore({ dbPath, now });
   const limits = new Map();
-  const sparring = createSparringService({repo:sparringRepository,players,now,parseDraft:createGeminiParser({...gemini,now})});
+  const sparring = createSparringService({repo:sparringRepository,players,now,parseDraft:createDeepSeekParser({...deepseek,now})});
   function cookie(req) {
     return (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith(COOKIE_NAME + '='))?.slice(COOKIE_NAME.length + 1);
   }

@@ -23,7 +23,7 @@ async function fixture(t,clock=now,deepseek){
  const profiles=new Map();const repo=repository();
  const rows=repo.candidates;repo.candidates=async()=> (await rows()).map(r=>({...r,player:[...profiles.values()].find(p=>p.id===r.player_id)}));repo.player=async id=>[...profiles.values()].find(p=>p.id===id)||null;
  const players={find:async accountId=>profiles.get(accountId)||null};
- const api=createApi({dbPath:':memory:',now:clock,players,sparringRepository:repo,gemini:deepseek});
+ const api=createApi({dbPath:':memory:',now:clock,players,sparringRepository:repo,deepseek});
  const server=createServer((req,res)=>void api.handle(req,res));
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
  t.after(async()=>{await new Promise(r=>server.close(r));api.close();});
