@@ -1,0 +1,39 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.admit.outputs.eligible }}
+      sha: ${{ steps.admit.outputs.sha }}
+      tree: ${{ steps.admit.outputs.tree }}
+      run: ${{ steps.admit.outputs.run }}
+      attempt: ${{ steps.admit.outputs.attempt }}
+    steps:
+      - name: Checkout merged revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify reviewed merge and checkout evidence
+        id: admit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/release-gate.mjs admit --commit "$GITHUB_SHA"

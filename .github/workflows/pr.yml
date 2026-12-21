@@ -152,6 +152,8 @@ jobs:
       PLAYWRIGHT_CHANNEL: chromium
     steps:
       - *checkout
+      - *capture
+      - *proof
       - *runtime
       - *install
       - name: Install Chromium
