@@ -106,8 +106,10 @@ RUN git --version && ssh -V \
 В защищённом environment production задайте следующие значения только после проверки образа и разрешения владельца.
 
 - RELEASE_JOURNAL_REPO — путь namespace/project без подгрупп и суффикса .git.
-- Секрет RELEASE_JOURNAL_TOKEN — многострочный закрытый ключ OpenSSH для записи только в проект журнала. Секрет RELEASE_JOURNAL_READ_TOKEN — отдельный токен GitLab с read_api для чтения параметров проекта и правил защиты. Ограничьте доступ одним проектом и проверьте фактические права.
+- Секрет RELEASE_JOURNAL_TOKEN — многострочный закрытый ключ OpenSSH для записи только в проект журнала. Секрет RELEASE_JOURNAL_READ_TOKEN — отдельный fine-grained токен GitLab только для проекта журнала с правами Project Read и Protected Branch Read. Проверьте фактические права.
 - RELEASE_JOURNAL_KNOWN_HOSTS — одна независимо проверенная строка `gitlab.com ssh-ed25519 <base64>`. RELEASE_JOURNAL_OWNER_KEY — публичный ключ Ed25519 владельца в PEM (PUBLIC KEY). Закрытый ключ подписи остаётся у владельца вне Actions.
+
+При включённой Standard Protection создайте после отдельного согласования [секрет автоматизации Vercel](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/protection-bypass-automation) только для этого проекта. Не подключайте его к переменным приложения. Храните его как VERCEL_AUTOMATION_BYPASS_SECRET в GitHub production. Он даёт доступ ко всем защищённым версиям проекта. Шаг publish использует его только в заголовке x-vercel-protection-bypass при однократном GET /api/health по адресу версии, подтверждённому API Vercel для команды, проекта и SHA. Перенаправления запрещены. Рабочий домен проверяется без заголовка. При отключении отзовите секрет в Vercel и удалите его из GitHub после сверки незавершённых операций.
 
 Секреты журнала доступны только шагу publish. Для каждой операции Git используется временный каталог с ключом, удаляемый до запуска Vercel. CLI получает только PATH, флаги CI и телеметрии и параметры Vercel. Не включайте трассировку команд и вывод окружения. Для отключения остановите поставку, сверьте pending, отзовите ключ и токен и удалите секреты. Сохраните историю без автоматического изменения домена.
 

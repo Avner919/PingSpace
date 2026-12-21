@@ -101,6 +101,7 @@ jobs:
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
         run: node scripts/ci/release.mjs publish --commit "$RELEASE_SHA"
       - name: Record incomplete release for native Actions notification
         if: failure() && steps.plan.outcome == 'success' && steps.publish.outputs.final != 'true'

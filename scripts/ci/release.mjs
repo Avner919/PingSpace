@@ -103,7 +103,7 @@ export async function verify(origin, expected, options = {}) {
 }
 
 export function vercel({sha:commit, tree}, {configuration, databases}, {
-  execute = execFileSync, readCli = readFileSync, exportFiles = exportSource, env = process.env,
+  bypass, fetchImpl = fetch, execute = execFileSync, readCli = readFileSync, exportFiles = exportSource, env = process.env,
 } = {}) {
   const {VERCEL_PROJECT_ID:project, VERCEL_ORG_ID:team, VERCEL_TOKEN:token,
     RELEASE_CLI_SHA256:digest} = env;
@@ -111,8 +111,9 @@ export function vercel({sha:commit, tree}, {configuration, databases}, {
   check(/^prj_[A-Za-z0-9]+$/.test(project) && /^team_[A-Za-z0-9]+$/.test(team) && token);
   check(createHash('sha256').update(readCli(cli)).digest('hex') === digest);
   const hostname = new URL(domain).hostname;
+  const inspected = new Map();
   async function get(path) {
-    const res = await fetch('https://api.vercel.com/' + path + '?teamId=' + team, {
+    const res = await fetchImpl('https://api.vercel.com/' + path + '?teamId=' + team, {
       headers:{Authorization:'Bearer ' + token}, redirect:'error', signal:AbortSignal.timeout(10000),
     });
     check(res.status === 200);
@@ -128,6 +129,7 @@ export function vercel({sha:commit, tree}, {configuration, databases}, {
     if (data.meta?.releaseSha) {
       check(data.meta.releaseConfiguration === configuration && data.meta.releaseDatabases === databases);
     }
+    if (sha(data.meta?.releaseSha)) inspected.set('https://' + data.url, data.meta.releaseSha);
     return {id:data.id, url:'https://' + data.url, sha:data.meta?.releaseSha ?? null, tree:data.meta?.releaseTree ?? null};
   }
   function invoke(args, source = false) {
@@ -146,6 +148,15 @@ export function vercel({sha:commit, tree}, {configuration, databases}, {
   }
   return {
     project, team,
+    async probe(origin, expected, options = {}) {
+      // Only a READY production URL returned by inspect for this project and SHA.
+      const protectedUrl = origin !== domain;
+      if (protectedUrl) check(bypass && inspected.get(origin) === expected && options.once === true);
+      return verify(origin, expected, {...options, fetchImpl:(url, init) => {
+        if (protectedUrl) init.headers['x-vercel-protection-bypass'] = bypass;
+        return fetchImpl(url, init);
+      }});
+    },
     async active() {
       const alias = await get('v4/aliases/' + hostname);
       check(alias.alias === hostname && alias.projectId === project && deployment(alias.deploymentId));
@@ -162,11 +173,11 @@ export function vercel({sha:commit, tree}, {configuration, databases}, {
     },
     promote(id) {
       check(deployment(id));
-      invoke(['promote', id]);
+      invoke(['promote', id, '--yes']);
     },
     rollback(id) {
       check(deployment(id));
-      invoke(['rollback', id]);
+      invoke(['rollback', id, '--yes']);
     },
   };
 }
@@ -292,7 +303,7 @@ function notify(commit, stage) {
     '](https://github.com/Avner919/PingSpace/actions/runs/' + run + '/attempts/' + attempt + ') · ' + stage);
 }
 
-async function production(release) {
+async function production(release, bypass) {
   const {GITHUB_RUN_ID:run, GITHUB_RUN_ATTEMPT:attempt, RELEASE_JOURNAL_REPO:repo,
     RELEASE_JOURNAL_TOKEN:token, RELEASE_JOURNAL_READ_TOKEN:readToken,
     RELEASE_JOURNAL_KNOWN_HOSTS:knownHosts, RELEASE_JOURNAL_OWNER_KEY:ownerKey} = process.env;
@@ -308,9 +319,9 @@ async function production(release) {
   delete process.env.RELEASE_JOURNAL_TOKEN;
   delete process.env.RELEASE_JOURNAL_READ_TOKEN;
   const state = await openJournal({repo, token, readToken, knownHosts, ownerKey});
-  const provider = vercel(release, state);
+  const provider = vercel(release, state, {bypass});
   delete process.env.VERCEL_TOKEN;
-  const ops = {provider, run, attempt, current:() => current(release), probe:verify, log};
+  const ops = {provider, run, attempt, current:() => current(release), probe:provider.probe, log};
   await publish(release, ops, state);
 }
 
@@ -321,7 +332,10 @@ async function main([command, option, commit, ...args]) {
   check(process.env.PRODUCTION_URL === domain);
   if (command === 'verify') return check((await verify(domain, commit)).ok);
   check(command === 'publish' && process.env.RELEASE_SHA === commit);
-  await production(plan(commit));
+  const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+  delete process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+  check(bypass && !/\s/.test(bypass));
+  await production(plan(commit), bypass);
 }
 
 if (import.meta.main) {
