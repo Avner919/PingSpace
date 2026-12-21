@@ -13,7 +13,9 @@ const intervalMs = 10_000;
 const deadlineMs = 120_000;
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const deployment = value => /^dpl_[A-Za-z0-9]+$/.test(value);
-const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args], {
+const git = (...args) => execFileSync('git', [
+  '--no-replace-objects', '-c', 'safe.directory=', '-c', 'safe.directory=' + process.cwd(), ...args,
+], {
   stdio:['ignore','pipe','pipe'], maxBuffer:32 * 1024 * 1024, env:{PATH:process.env.PATH},
 });
 function check(condition) {
@@ -192,6 +194,18 @@ export async function publish(release, ops, state) {
     check(await state.save(stage, {...key, target}) === true);
     log(stage);
   }
+  // A CLI error can mean a lost acknowledgement. Probe before any other
+  // external check and leave the reservation pending on uncertainty.
+  async function switchAndProbe(change, target, stage) {
+    let result;
+    try {
+      await change();
+    } finally {
+      result = await probe(domain, target.sha, {stage});
+    }
+    await guard(target);
+    return result;
+  }
   async function priorHealthy() {
     return (await probe(previous.url, previous.sha, {stage:'baseline', once:true})).ok === true;
   }
@@ -227,10 +241,8 @@ export async function publish(release, ops, state) {
   }
   await save('promoting', ready);
   await guard(previous);
-  await provider.promote(ready.id);
-  await guard(ready);
+  const actual = await switchAndProbe(() => provider.promote(ready.id), ready, 'domain');
   await save('verifying', ready);
-  const actual = await probe(domain, commit);
   if (actual.ok) {
     await guard(ready);
     return save('confirmed', ready);
@@ -245,10 +257,7 @@ export async function publish(release, ops, state) {
     if (same && await priorHealthy() && await state.defect(key, ready, repeated) === true) {
       await save('rolling-back', previous);
       await guard(ready);
-      await provider.rollback(previous.id);
-      await guard(previous);
-      const restored = await probe(domain, previous.sha, {stage:'rollback'});
-      await guard(previous);
+      const restored = await switchAndProbe(() => provider.rollback(previous.id), previous, 'rollback');
       await save(restored.ok ? 'restored' : 'rollback-failed', previous);
       throw Error('release-failed');
     }
