@@ -154,3 +154,36 @@ async function verifyFirstRelease(publish) {
     assert.ok(!calls.includes('rollback'));
   }
 }
+
+for (const action of ['promote','rollback']) {
+  test('An unconfirmed ' + action + ' still probes the domain and blocks retries', async () => {
+    const {publish} = await import('../scripts/ci/release.mjs');
+    for (const loss of ['cli','github','alias','journal']) {
+      const {state, ops, calls, open, read} = await fixture(false, 'defect');
+      const change = ops.provider[action];
+      const fail = () => { throw Error('unconfirmed'); };
+      ops.provider[action] = async id => {
+        await change(id);
+        if (loss === 'cli') fail();
+        if (loss === 'github') ops.current = fail;
+        if (loss === 'alias') ops.provider.active = fail;
+        if (loss === 'journal') state.save = fail;
+      };
+      if (action === 'rollback') {
+        const healthy = ops.probe;
+        ops.probe = async (url, expected) => {
+          if (expected === oldSha) return healthy(url, expected);
+          calls.push(url + '/' + expected);
+          return {ok:false, http:503, parsed:false, expected, observed:expected};
+        };
+      }
+      await assert.rejects(publish(release, ops, state), /unconfirmed/);
+      const expected = action === 'promote' ? sha : oldSha;
+      assert.equal(calls[calls.indexOf(action) + 1], domain + '/' + expected, loss);
+      assert.equal(read().pending.stage, action === 'promote' ? 'promoting' : 'rolling-back');
+      await assert.rejects(async () => publish(release, ops, await open()));
+      assert.equal(calls.filter(s => s === 'promote').length, 1);
+      assert.equal(calls.filter(s => s === 'rollback').length, action === 'rollback' ? 1 : 0);
+    }
+  });
+}
