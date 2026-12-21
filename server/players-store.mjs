@@ -44,6 +44,10 @@ export function createPlayersStore({url, key, fetchImpl = fetch, now = () => new
     return data;
   }
   return {
+    async health() {
+      const rows = await request('?select=id&limit=0', { redirect: 'error', cache: 'no-store' });
+      return Array.isArray(rows) && rows.length === 0;
+    },
     async find(accountId) { const rows = await request('?account_id=eq.' + encodeURIComponent(accountId) + '&select=' + fields + '&limit=1'); return rows[0] || null; },
     async create(accountId, input) {
       const values = validatePlayer(input, now());

@@ -4,7 +4,15 @@ import { createPlayersStore } from './players-store.mjs';
 import { createSparringService } from './sparring.mjs';
 import {createDeepSeekParser} from './deepseek.mjs';
 export const COOKIE_NAME = 'pingspace_session';
-export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '.data', 'pingspace.sqlite'), now, store: suppliedStore, publicOrigin = process.env.PINGSPACE_PUBLIC_ORIGIN, players = createPlayersStore(), sparringRepository, deepseek } = {}) {
+function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); }
+
+export function healthResponse(res, releaseSha, ready) {
+  const sha = typeof releaseSha === 'string' && /^[a-f0-9]{40}$/.test(releaseSha) ? releaseSha : null;
+  const ok = ready && sha !== null;
+  json(res, ok ? 200 : 503, { ok, sha });
+}
+
+export function createApi({ releaseSha = process.env.RELEASE_SHA, dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '.data', 'pingspace.sqlite'), now, store: suppliedStore, publicOrigin = process.env.PINGSPACE_PUBLIC_ORIGIN, players = createPlayersStore(), sparringRepository, deepseek } = {}) {
   const store = suppliedStore || createStore({ dbPath, now });
   const limits = new Map();
   const sparring = createSparringService({repo:sparringRepository,players,now,parseDraft:createDeepSeekParser({...deepseek,now})});
@@ -15,7 +23,6 @@ export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '
     const secure = req.socket.encrypted || process.env.VERCEL === '1' || publicOrigin?.startsWith('https:');
     res.setHeader('Set-Cookie', `${COOKIE_NAME}=${token || ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${token ? 30 * 86400 : 0}${secure ? '; Secure' : ''}`);
   }
-  function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); }
   async function body(req) {
     if (!req.headers['content-type']?.startsWith('application/json') || req.headers['x-pingspace-client'] !== '1') throw new ApiError(403, 'Запрос отклонён. Обновите страницу.');
     const expected = publicOrigin || `${(req.socket.encrypted || process.env.VERCEL === '1') ? 'https' : 'http'}://${req.headers.host}`;
@@ -35,9 +42,13 @@ export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '
   async function handle(req, res) {
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
+      if (req.method === 'GET' && path === '/api/health') {
+        const ready = await Promise.all([store.health(), players.health()])
+          .then(results => results.every(value => value === true), () => false);
+        return healthResponse(res, releaseSha, ready);
+      }
       const token = cookie(req);
       const user = await store.sessionUser(token);
-      if (req.method === 'GET' && path === '/api/health') return json(res, 200, { ok: true });
       if (req.method === 'GET' && path === '/api/state') return json(res, 200, await store.state(user));
       if (req.method === 'GET' && path === '/api/player') {
         if (!user) throw new ApiError(401, 'Войдите в аккаунт.');

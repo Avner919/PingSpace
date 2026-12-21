@@ -18,6 +18,10 @@ export async function createPostgresStore({connectionString=process.env.DATABASE
  CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id); CREATE INDEX IF NOT EXISTS bookings_user ON bookings(user_id);`));}catch(e){await pool.end();throw e;}
  const all=async(c=pool)=>(await c.query('SELECT data FROM bookings')).rows.map(r=>r.data);
  return {
+ async health() {
+  const result = await pool.query('SELECT 1 AS ok');
+  return result.rows[0]?.ok === 1;
+ },
  async sessionUser(token){if(!token||!/^[A-Za-z0-9_-]{43}$/.test(token))return null;return publicUser((await pool.query('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>$2',[tokenHash(token),now().getTime()])).rows[0]);},
  async createSession(user){const token=randomBytes(32).toString('base64url');await pool.query('DELETE FROM sessions WHERE expires_at<=$1',[now().getTime()]);await pool.query('INSERT INTO sessions VALUES($1,$2,$3)',[tokenHash(token),user.id,now().getTime()+30*86400000]);return token;},
  async logout(token){if(token)await pool.query('DELETE FROM sessions WHERE token_hash=$1',[tokenHash(token)]);},
