@@ -37,3 +37,40 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci/release-gate.mjs admit --commit "$GITHUB_SHA"
+
+  production:
+    needs: gate
+    if: success() && needs.gate.outputs.eligible == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    env:
+      RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+      RELEASE_TREE: ${{ needs.gate.outputs.tree }}
+      PRODUCTION_URL: https://pingspace-tau.vercel.app
+    steps:
+      - name: Checkout admitted merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Read build plan
+        run: node scripts/ci/release.mjs plan --commit "$RELEASE_SHA"
+      - name: Publish admitted revision and verify domain
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_CLI_SHA256: ${{ vars.RELEASE_CLI_SHA256 }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: node scripts/ci/release.mjs publish --commit "$RELEASE_SHA"
