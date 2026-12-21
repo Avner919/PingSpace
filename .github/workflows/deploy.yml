@@ -16,6 +16,7 @@ jobs:
       checks: read
       pull-requests: read
     outputs:
+      image: ${{ steps.image.outputs.image }}
       eligible: ${{ steps.admit.outputs.eligible }}
       sha: ${{ steps.admit.outputs.sha }}
       tree: ${{ steps.admit.outputs.tree }}
@@ -37,6 +38,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci/release-gate.mjs admit --commit "$GITHUB_SHA"
+      - name: Require reviewed production image before exposing secrets
+        id: image
+        env:
+          IMAGE: ${{ vars.RELEASE_IMAGE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$IMAGE" =~ ^ghcr\.io/avner919/[a-z0-9._-]+@sha256:[a-f0-9]{64}$ ]]; then
+            echo 'Production blocked pending approved image, CLI, exclusive lock and protected journal.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
   production:
     needs: gate
@@ -44,6 +57,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     environment: production
+    container:
+      image: ${{ needs.gate.outputs.image }}
+    concurrency:
+      group: pingspace-production
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       actions: read
@@ -51,6 +70,8 @@ jobs:
       pull-requests: read
     env:
       RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+      PROOF_RUN: ${{ needs.gate.outputs.run }}
+      PROOF_ATTEMPT: ${{ needs.gate.outputs.attempt }}
       RELEASE_TREE: ${{ needs.gate.outputs.tree }}
       PRODUCTION_URL: https://pingspace-tau.vercel.app
     steps:
@@ -65,12 +86,18 @@ jobs:
           node-version: '24.24.0'
           package-manager-cache: false
       - name: Read build plan
+        id: plan
         run: node scripts/ci/release.mjs plan --commit "$RELEASE_SHA"
       - name: Publish admitted revision and verify domain
+        id: publish
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_SAFETY_SHA256: ${{ vars.RELEASE_SAFETY_SHA256 }}
           RELEASE_CLI_SHA256: ${{ vars.RELEASE_CLI_SHA256 }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: node scripts/ci/release.mjs publish --commit "$RELEASE_SHA"
+      - name: Record incomplete release for native Actions notification
+        if: failure() && steps.plan.outcome == 'success' && steps.publish.outputs.final != 'true'
+        run: node scripts/ci/release.mjs notify --commit "$RELEASE_SHA"

@@ -1,3 +1,4 @@
+import {admit} from './release-gate.mjs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -153,26 +154,165 @@ function vercel({sha:commit, tree}) {
     },
     rollback(id) {
       check(deployment(id));
-      invoke(['rollback', id, '--yes']);
+      invoke(['rollback', id]);
     },
   };
+}
+
+
+// The protected adapter must keep both writers excluded for the entire callback.
+// A queue, environment flag or pair of successful reads is not a lock.
+export async function publish(release, ops, state) {
+  const {provider, probe, log, run, attempt} = ops;
+  const {project, team} = provider;
+  const {previous, confirmed, first, configuration, databases} = state;
+  const {sha:commit, tree, base, head} = release;
+  const context = {project, team, domain, configuration, databases, base, head, tree, previous:previous.id};
+  const key = {...context, sha:commit, run, attempt};
+  check([commit, tree, base, head].every(sha) && deployment(previous.id)
+    && state.domain === domain && state.project === project && state.team === team
+    && configuration && databases && /^[1-9]\d*$/.test(run) && /^[1-9]\d*$/.test(attempt));
+
+  async function guard(expected) {
+    if (!await ops.current()) {
+      log('superseded');
+      throw Error('superseded');
+    }
+    const actual = await provider.active();
+    check(actual.id === expected.id && actual.url === expected.url
+      && actual.sha === expected.sha && actual.tree === expected.tree);
+    check(await state.assertHeld(key, actual) === true);
+  }
+  async function save(stage, target) {
+    check(await state.save(stage, {...key, target}) === true);
+    log(stage);
+  }
+  async function priorHealthy() {
+    return (await probe(previous.url, previous.sha, {stage:'baseline', once:true})).ok === true;
+  }
+  await guard(previous);
+  if (confirmed === true) {
+    check(!first && sha(previous.sha) && sha(previous.tree));
+    if (previous.sha === commit) {
+      check(previous.tree === tree && (await probe(domain, commit)).ok);
+      await guard(previous);
+      return log('already-active');
+    }
+    check(await priorHealthy());
+  } else {
+    check(confirmed === false && !previous.sha && first?.approvedByOwner === true
+      && first.acceptsNoRollback === true && first.consumed === false
+      && Object.entries(context).every(([k,v]) => first[k] === v));
+  }
+
+  // The reservation is unique by project and merge across attempts. After a
+  // crash an unresolved reservation forces reconciliation, never another build.
+  check(await state.reserve(key) === true);
+  await save('building', previous);
+  await guard(previous);
+  const ready = await provider.build();
+  await guard(previous);
+  check(deployment(ready.id) && ready.id !== previous.id && ready.sha === commit && ready.tree === tree);
+  await save('ready', ready);
+  if (confirmed) {
+    check(await priorHealthy());
+  } else {
+    await guard(previous);
+    check(await state.consume(first, {...key, target:ready}) === true);
+  }
+  await save('promoting', ready);
+  await guard(previous);
+  await provider.promote(ready.id);
+  await guard(ready);
+  await save('verifying', ready);
+  const actual = await probe(domain, commit);
+  if (actual.ok) {
+    await guard(ready);
+    return save('confirmed', ready);
+  }
+
+  // A rollback is recovery only. Leave the release red on every path.
+  await save('failed', ready);
+  if (confirmed && actual.http && actual.parsed === false && actual.observed === commit) {
+    await guard(ready);
+    const repeated = await probe(ready.url, commit, {stage:'candidate', once:true});
+    const same = !repeated.ok && ['http','parsed','observed'].every(k => actual[k] === repeated[k]);
+    if (same && await priorHealthy() && await state.defect(key, ready, repeated) === true) {
+      await save('rolling-back', previous);
+      await guard(ready);
+      await provider.rollback(previous.id);
+      await guard(previous);
+      const restored = await probe(domain, previous.sha, {stage:'rollback'});
+      await guard(previous);
+      await save(restored.ok ? 'restored' : 'rollback-failed', previous);
+      throw Error('release-failed');
+    }
+  }
+  await save('no-rollback', ready);
+  throw Error('release-failed');
+}
+
+async function current(release) {
+  const {sha:commit, tree} = release;
+  const result = await admit(commit);
+  check(result.eligible && result.sha === commit && result.tree === tree
+    && String(result.run) === process.env.PROOF_RUN && String(result.attempt) === process.env.PROOF_ATTEMPT);
+  const res = await fetch('https://api.github.com/repos/Avner919/PingSpace/git/ref/heads/main', {
+    headers:{Authorization:'Bearer ' + process.env.GITHUB_TOKEN}, redirect:'error', signal:AbortSignal.timeout(10000),
+  });
+  check(res.status === 200);
+  const ref = await res.json();
+  check(ref.ref === 'refs/heads/main' && ref.object.type === 'commit' && sha(ref.object.sha));
+  return ref.object.sha === commit;
+}
+
+function notify(commit, stage) {
+  const {GITHUB_RUN_ID:run, GITHUB_RUN_ATTEMPT:attempt} = process.env;
+  check(/^\d+$/.test(run) && /^\d+$/.test(attempt) && sha(commit));
+  summary('Release ' + commit + ' · [run ' + run + '/' + attempt +
+    '](https://github.com/Avner919/PingSpace/actions/runs/' + run + '/attempts/' + attempt + ') · ' + stage);
+}
+
+async function production(release) {
+  const {GITHUB_RUN_ID:run, GITHUB_RUN_ATTEMPT:attempt, RELEASE_SAFETY_SHA256:digest} = process.env;
+  check(process.env.GITHUB_SHA === release.sha && process.env.RELEASE_TREE === release.tree
+    && process.env.GITHUB_REF === 'refs/heads/main' && process.env.GITHUB_EVENT_NAME === 'push');
+  const log = stage => {
+    notify(release.sha, stage);
+    if (['restored','rollback-failed','no-rollback','superseded'].includes(stage)) {
+      appendFileSync(process.env.GITHUB_OUTPUT, 'final=true\n');
+    }
+  };
+  // Only a reviewed, digest-pinned image can supply the owner-approved lock and
+  // protected journal. No default, downloaded module or local-file fallback.
+  const path = '/opt/pingspace/release-safety.mjs';
+  check(/^[0-9a-f]{64}$/.test(digest) && createHash('sha256').update(readFileSync(path)).digest('hex') === digest);
+  const {withExclusiveRelease} = await import('file://' + path);
+  const provider = vercel(release);
+  const ops = {provider, run, attempt, current:() => current(release), probe:verify, log};
+  let completed = false;
+  await withExclusiveRelease({release, run, attempt, project:provider.project, team:provider.team, domain},
+    async state => {
+      check(!completed);
+      await publish(release, ops, state);
+      completed = true;
+    });
+  check(completed);
 }
 
 async function main([command, option, commit, ...args]) {
   check(option === '--commit' && sha(commit) && !args.length);
   if (command === 'plan') return console.log(JSON.stringify(plan(commit)));
+  if (command === 'notify') return notify(commit, 'incomplete · reconcile alias and journal before retry');
   check(process.env.PRODUCTION_URL === domain);
   if (command === 'verify') return check((await verify(domain, commit)).ok);
   check(command === 'publish' && process.env.RELEASE_SHA === commit);
-  const release = plan(commit);
-  check(release.tree === process.env.RELEASE_TREE);
-  vercel(release);
-  throw Error('missing-release-lock');
+  await production(plan(commit));
 }
 
 if (import.meta.main) {
   main(process.argv.slice(2)).catch(() => {
-    summary('Release failed. Check admission, configuration and release safeguards.');
+    summary('Release failed. Check the last recorded stage, alias and protected journal before retrying.');
     process.exitCode = 1;
   });
 }
