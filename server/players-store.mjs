@@ -34,7 +34,7 @@ export function createPlayersStore({url, key, fetchImpl = fetch, now = () => new
     if (!url || !key) throw new ApiError(503, 'База игроков пока не подключена. Бронирование доступно, профиль можно добавить позже.');
     let response;
     try {
-      response = await fetchImpl(new URL('/rest/v1/players' + path, url), { ...options, signal:AbortSignal.timeout(8000), headers:{apikey:key,...(key.startsWith('eyJ')?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json',...options.headers} });
+      response = await fetchImpl(new URL('/rest/v1/players' + path, url), { ...options, signal:options.signal ?? AbortSignal.timeout(8000), headers:{apikey:key,...(key.startsWith('eyJ')?{Authorization:'Bearer '+key}:{}),'Content-Type':'application/json',...options.headers} });
     } catch { throw new ApiError(503, 'База игроков временно недоступна. Попробуйте позже.'); }
     let data; try { data = await response.json(); } catch { throw new ApiError(503, 'База игроков временно недоступна.'); }
     if (!response.ok) {
@@ -44,6 +44,10 @@ export function createPlayersStore({url, key, fetchImpl = fetch, now = () => new
     return data;
   }
   return {
+    async health(signal) {
+      const rows = await request('?select=id&limit=0', { signal, redirect: 'error', cache: 'no-store' });
+      return Array.isArray(rows) && rows.length === 0;
+    },
     async find(accountId) { const rows = await request('?account_id=eq.' + encodeURIComponent(accountId) + '&select=' + fields + '&limit=1'); return rows[0] || null; },
     async create(accountId, input) {
       const values = validatePlayer(input, now());
