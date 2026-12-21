@@ -10,18 +10,62 @@ const tokenHash=t=>createHash('sha256').update(t).digest('hex');
 export async function createPostgresStore({connectionString=process.env.DATABASE_URL,now=()=>new Date()}={}) {
  if(!connectionString)throw Error('DATABASE_URL is required');
  const pool=new Pool({connectionString,max:3,connectionTimeoutMillis:15000,idleTimeoutMillis:10000});
- pool.on('error',e=>console.error('Postgres connection:',e.code||'unavailable'));
+ pool.on('error',()=>console.error('Postgres connection unavailable'));
  async function tx(fn){const client=await pool.connect();try{await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(918734)');const result=await fn(client);await client.query('COMMIT');return result;}catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}}
  try{await tx(c=>c.query(`CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,role TEXT NOT NULL CHECK(role IN ('player','admin')),salt TEXT NOT NULL,password_hash TEXT NOT NULL,created_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at BIGINT NOT NULL);
  CREATE TABLE IF NOT EXISTS bookings(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),data JSONB NOT NULL);
  CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id); CREATE INDEX IF NOT EXISTS bookings_user ON bookings(user_id);`));}catch(e){await pool.end();throw e;}
  const all=async(c=pool)=>(await c.query('SELECT data FROM bookings')).rows.map(r=>r.data);
+ // A health timeout must never change connection settings for booking transactions.
+ let waiting = 0;
+ async function health(signal) {
+  if (waiting >= 2 || signal.aborted) return false;
+  waiting++;
+  const acquisition = Promise.withResolvers();
+  let expired = false;
+  function expire() {
+   expired = true;
+   acquisition.resolve(null);
+  }
+  const timer = setTimeout(expire, 4000);
+  signal.addEventListener('abort', expire, { once: true });
+  pool.connect().then(client => {
+   waiting--;
+   if (expired) client.release();
+   else acquisition.resolve(client);
+  }, () => {
+   waiting--;
+   acquisition.resolve(null);
+  });
+  const client = await acquisition.promise;
+  clearTimeout(timer);
+  signal.removeEventListener('abort', expire);
+  if (!client) return false;
+  let released = false;
+  function discard() {
+   if (released) return;
+   released = true;
+   client.release(true);
+  }
+  signal.addEventListener('abort', discard, { once: true });
+  client.once('error', discard);
+  try {
+   signal.throwIfAborted();
+   // The server cancels slow SQL. SET LOCAL expires at the end of this transaction.
+   const results = await client.query("BEGIN; SET LOCAL statement_timeout = '3s'; SELECT 1 AS ok; COMMIT");
+   return !released && results[2]?.rows[0]?.ok === 1;
+  } catch {
+   discard();
+   return false;
+  } finally {
+   signal.removeEventListener('abort', discard);
+   client.off('error', discard);
+   if (!released) client.release();
+  }
+ }
  return {
- async health() {
-  const result = await pool.query('SELECT 1 AS ok');
-  return result.rows[0]?.ok === 1;
- },
+ health,
  async sessionUser(token){if(!token||!/^[A-Za-z0-9_-]{43}$/.test(token))return null;return publicUser((await pool.query('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>$2',[tokenHash(token),now().getTime()])).rows[0]);},
  async createSession(user){const token=randomBytes(32).toString('base64url');await pool.query('DELETE FROM sessions WHERE expires_at<=$1',[now().getTime()]);await pool.query('INSERT INTO sessions VALUES($1,$2,$3)',[tokenHash(token),user.id,now().getTime()+30*86400000]);return token;},
  async logout(token){if(token)await pool.query('DELETE FROM sessions WHERE token_hash=$1',[tokenHash(token)]);},
