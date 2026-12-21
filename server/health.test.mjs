@@ -47,3 +47,58 @@ test('health reports the exact release after both checks without session or AI',
   check(res, 200);
   assert.deepEqual(calls.sort(), ['players', 'postgres']);
 });
+
+for (const name of ['postgres', 'players']) {
+  test(`health returns one safe 503 when ${name} fails`, async () => {
+    const deps = { postgres: { health: async () => true }, players: { health: async () => true } };
+    deps[name].health = async () => { throw new Error('private data'); };
+    const api = createApi({ releaseSha: sha, store: deps.postgres, players: deps.players });
+    const res = response();
+    await api.handle(get, res);
+    check(res, 503);
+  });
+
+  test(`health times out and ignores a late ${name} result`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const late = Promise.withResolvers();
+    const deps = { postgres: { health: async () => true }, players: { health: async () => true } };
+    let signal;
+    deps[name].health = value => { signal = value; return late.promise; };
+    const api = createApi({ releaseSha: sha, store: deps.postgres, players: deps.players });
+    const res = response();
+    const pending = api.handle(get, res);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(8000);
+    await new Promise(resolve => setImmediate(resolve));
+    check(res, 503);
+    assert.equal(signal.aborted, true);
+    late.resolve(true);
+    await pending;
+    await new Promise(resolve => setImmediate(resolve));
+    check(res, 503);
+  });
+}
+
+test('health rejects an invalid release SHA', async () => {
+  const ready = { health: async () => true };
+  const api = createApi({ releaseSha: 'invalid', store: ready, players: ready });
+  const res = response();
+  await api.handle(get, res);
+  check(res, 503, null);
+});
+
+test('Vercel health reports the known SHA on cold start failure', async t => {
+  const { DATABASE_URL, RELEASE_SHA } = process.env;
+  t.after(() => {
+    if (DATABASE_URL === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = DATABASE_URL;
+    if (RELEASE_SHA === undefined) delete process.env.RELEASE_SHA;
+    else process.env.RELEASE_SHA = RELEASE_SHA;
+  });
+  delete process.env.DATABASE_URL;
+  process.env.RELEASE_SHA = sha;
+  const { default: handler } = await import('../api/index.mjs');
+  const res = response();
+  await handler(get, res);
+  check(res, 503);
+});
