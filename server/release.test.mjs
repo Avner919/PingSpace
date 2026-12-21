@@ -45,7 +45,7 @@ async function fixture(first = false, cause = '') {
   let active = first ? {...previous, sha:null, tree:null} : previous;
   let revision = 1;
   let journal = {version:1, ...context, previous:active, confirmed:!first, first:first ? {...approval} : null,
-    pending:null, last:null};
+    pending:null, last:first ? null : {...context, sha:oldSha, stage:'confirmed', target:active}};
   const repo = 'Avner919/journal';
   const fetchImpl = async (url, options) => {
     const hash = () => revision.toString(16).padStart(40, '0');

@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ ! "$IMAGE" =~ ^ghcr\.io/avner919/[a-z0-9._-]+@sha256:[a-f0-9]{64}$ ]]; then
-            echo 'Production blocked pending approved image, CLI, exclusive lock and protected journal.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Production blocked pending approved image, CLI, release queue and protected journal.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
@@ -92,7 +92,8 @@ jobs:
         id: publish
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_SAFETY_SHA256: ${{ vars.RELEASE_SAFETY_SHA256 }}
+          RELEASE_JOURNAL_REPO: ${{ vars.RELEASE_JOURNAL_REPO }}
+          RELEASE_JOURNAL_TOKEN: ${{ secrets.RELEASE_JOURNAL_TOKEN }}
           RELEASE_CLI_SHA256: ${{ vars.RELEASE_CLI_SHA256 }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}

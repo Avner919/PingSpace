@@ -1,3 +1,4 @@
+import {openJournal} from './release-safety.mjs';
 import {admit} from './release-gate.mjs';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -99,7 +100,7 @@ export async function verify(origin, expected, options = {}) {
   return last ?? {ok:false};
 }
 
-function vercel({sha:commit, tree}) {
+function vercel({sha:commit, tree}, {configuration, databases}) {
   const {VERCEL_PROJECT_ID:project, VERCEL_ORG_ID:team, VERCEL_TOKEN:token,
     RELEASE_CLI_SHA256:digest} = process.env;
   const cli = '/opt/vercel/bin/vercel';
@@ -120,7 +121,10 @@ function vercel({sha:commit, tree}) {
       && data.target === 'production' && data.readyState === 'READY'
       && /^[a-z0-9-]+\.vercel\.app$/.test(data.url) && data.url !== hostname
       && (id === data.id || id === data.url));
-    return {id:data.id, url:'https://' + data.url, sha:data.meta?.releaseSha, tree:data.meta?.releaseTree};
+    if (data.meta?.releaseSha) {
+      check(data.meta.releaseConfiguration === configuration && data.meta.releaseDatabases === databases);
+    }
+    return {id:data.id, url:'https://' + data.url, sha:data.meta?.releaseSha ?? null, tree:data.meta?.releaseTree ?? null};
   }
   function invoke(args, source = false) {
     const cwd = mkdtempSync(join(tmpdir(), 'pingspace-'));
@@ -142,7 +146,8 @@ function vercel({sha:commit, tree}) {
     },
     async build() {
       const url = invoke(['deploy','--yes','--prod','--skip-domain','--env','RELEASE_SHA=' + commit,
-        '--meta','releaseSha=' + commit,'--meta','releaseTree=' + tree], true);
+        '--meta','releaseSha=' + commit,'--meta','releaseTree=' + tree,
+        '--meta','releaseConfiguration=' + configuration,'--meta','releaseDatabases=' + databases], true);
       check(/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(url));
       const ready = await inspect(new URL(url).hostname);
       check(ready.sha === commit && ready.tree === tree);
@@ -160,8 +165,8 @@ function vercel({sha:commit, tree}) {
 }
 
 
-// The protected adapter must keep both writers excluded for the entire callback.
-// A queue, environment flag or pair of successful reads is not a lock.
+// Only the production queue may write. The owner pauses manual changes while
+// releasing. GitHub and Vercel reads cannot make the cross-system switch atomic.
 export async function publish(release, ops, state) {
   const {provider, probe, log, run, attempt} = ops;
   const {project, team} = provider;
@@ -274,7 +279,7 @@ function notify(commit, stage) {
 }
 
 async function production(release) {
-  const {GITHUB_RUN_ID:run, GITHUB_RUN_ATTEMPT:attempt, RELEASE_SAFETY_SHA256:digest} = process.env;
+  const {GITHUB_RUN_ID:run, GITHUB_RUN_ATTEMPT:attempt, RELEASE_JOURNAL_REPO:repo, RELEASE_JOURNAL_TOKEN:token} = process.env;
   check(process.env.GITHUB_SHA === release.sha && process.env.RELEASE_TREE === release.tree
     && process.env.GITHUB_REF === 'refs/heads/main' && process.env.GITHUB_EVENT_NAME === 'push');
   const log = stage => {
@@ -283,21 +288,13 @@ async function production(release) {
       appendFileSync(process.env.GITHUB_OUTPUT, 'final=true\n');
     }
   };
-  // Only a reviewed, digest-pinned image can supply the owner-approved lock and
-  // protected journal. No default, downloaded module or local-file fallback.
-  const path = '/opt/pingspace/release-safety.mjs';
-  check(/^[0-9a-f]{64}$/.test(digest) && createHash('sha256').update(readFileSync(path)).digest('hex') === digest);
-  const {withExclusiveRelease} = await import('file://' + path);
-  const provider = vercel(release);
+  // No journal or provider credentials in subsequent Git subprocesses.
+  delete process.env.RELEASE_JOURNAL_TOKEN;
+  const state = await openJournal({repo, token});
+  const provider = vercel(release, state);
+  delete process.env.VERCEL_TOKEN;
   const ops = {provider, run, attempt, current:() => current(release), probe:verify, log};
-  let completed = false;
-  await withExclusiveRelease({release, run, attempt, project:provider.project, team:provider.team, domain},
-    async state => {
-      check(!completed);
-      await publish(release, ops, state);
-      completed = true;
-    });
-  check(completed);
+  await publish(release, ops, state);
 }
 
 async function main([command, option, commit, ...args]) {
