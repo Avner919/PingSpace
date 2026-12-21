@@ -39,22 +39,34 @@ const context = {project:'prj_example', team:'team_example', domain, configurati
 const approval = {...context, base:release.base, head:release.head, tree:release.tree, previous:previous.id,
   approvedByOwner:true, acceptsNoRollback:true, consumed:false};
 
-function fixture(first = false) {
+async function fixture(first = false, cause = '') {
+  const {openJournal} = await import('../scripts/ci/release-safety.mjs');
   const calls = [];
-  let active = first ? {...previous, sha:null} : previous;
-  let reserved = false;
-  const state = {
-    ...context, previous:active, confirmed:!first, first:first ? {...approval} : null,
-    async assertHeld() { return true; },
-    async reserve() {
-      if (reserved) return false;
-      reserved = true;
-      return true;
-    },
-    async save(stage) { calls.push(stage); return true; },
-    async consume() { calls.push('consume'); return true; },
-    async defect() { return false; },
+  let active = first ? {...previous, sha:null, tree:null} : previous;
+  let revision = 1;
+  let journal = {version:1, ...context, previous:active, confirmed:!first, first:first ? {...approval} : null,
+    pending:null, last:null};
+  const repo = 'Avner919/journal';
+  const fetchImpl = async (url, options) => {
+    const hash = () => revision.toString(16).padStart(40, '0');
+    const file = value => Response.json({type:'file', encoding:'base64', sha:hash(),
+      content:Buffer.from(JSON.stringify(value)).toString('base64')});
+    if (url.endsWith('/' + repo)) return Response.json({full_name:repo, private:true});
+    if (url.includes('/defects/')) {
+      if (cause !== 'defect') return new Response(null, {status:404});
+      return file({...context, sha, id:ready.id, previous:previous.id, run:'42', attempt:'1',
+        http:503, verifiedReleaseDefect:true});
+    }
+    if (options.method !== 'PUT') return file(journal);
+    const data = JSON.parse(options.body);
+    if (data.sha !== hash()) return new Response(null, {status:409});
+    journal = JSON.parse(Buffer.from(data.content, 'base64'));
+    calls.push(journal.pending?.stage ?? journal.last.stage);
+    revision++;
+    return Response.json({content:{sha:hash()}});
   };
+  const open = () => openJournal({repo, token:'offline', fetchImpl});
+  const state = await open();
   const ops = {
     provider:{
       project:context.project, team:context.team, active:async () => active,
@@ -70,17 +82,19 @@ function fixture(first = false) {
     log:() => {},
     run:'42', attempt:'1',
   };
-  return {state, ops, calls};
+  return {state, ops, calls, open, read:() => journal};
 }
 
 test('A changed main or alias and interrupted retries cannot publish stale or duplicate revisions', async () => {
   assert.equal(jobs.production.concurrency?.['cancel-in-progress'], false);
   assert.equal(jobs.production.concurrency.queue, 'max');
+  assert.equal(jobs.production.steps.find(step => step.id === 'publish').env.RELEASE_JOURNAL_TOKEN,
+    '${{ secrets.RELEASE_JOURNAL_TOKEN }}');
   const {publish} = await import('../scripts/ci/release.mjs');
   await verifyRollback(publish);
   await verifyFirstRelease(publish);
   for (const change of ['main','alias','interrupt']) {
-    const {state, ops, calls} = fixture();
+    const {state, ops, calls, open} = await fixture();
     ops.provider.build = async () => {
       calls.push('build');
       if (change === 'main') ops.current = async () => false;
@@ -89,14 +103,13 @@ test('A changed main or alias and interrupted retries cannot publish stale or du
       return ready;
     };
     await assert.rejects(publish(release, ops, state));
-    if (change === 'interrupt') await assert.rejects(publish(release, ops, state));
+    if (change === 'interrupt') await assert.rejects(async () => publish(release, ops, await open()));
     assert.equal(calls.filter(s => s === 'build').length, 1);
     assert.ok(!calls.includes('promote') && !calls.includes('rollback'));
   }
-  const {state, ops, calls} = fixture();
+  const {state, ops, calls, open} = await fixture();
   await publish(release, ops, state);
-  state.previous = ready;
-  await publish(release, ops, state);
+  await publish(release, ops, await open());
   assert.equal(calls.filter(s => s === 'build').length, 1);
   assert.equal(calls.filter(s => s === 'promote').length, 1);
   assert.equal(calls.filter(s => s === domain + '/' + sha).length, 2);
@@ -105,8 +118,7 @@ test('A changed main or alias and interrupted retries cannot publish stale or du
 // Only a reproduced release defect with a healthy predecessor permits a verified rollback.
 async function verifyRollback(publish) {
   for (const cause of ['defect','database','unknown']) {
-    const {state, ops, calls} = fixture();
-    state.defect = async () => cause === 'defect';
+    const {state, ops, calls} = await fixture(false, cause);
     ops.probe = async (url, expected) => {
       calls.push(url + '/' + expected);
       if (expected === oldSha && (cause !== 'database' || !calls.includes('promote'))) return {ok:true};
@@ -123,7 +135,7 @@ async function verifyRollback(publish) {
 // First promotion consumes the exact approval and never restores a SHA-less version.
 async function verifyFirstRelease(publish) {
   for (const mode of ['missing','used','different','failed','success']) {
-    const {state, ops, calls} = fixture(true);
+    const {state, ops, calls, read} = await fixture(true);
     if (mode === 'missing') state.first = null;
     if (mode === 'used') state.first.consumed = true;
     if (mode === 'different') state.first.head = oldSha;
@@ -134,6 +146,11 @@ async function verifyFirstRelease(publish) {
     assert.equal(calls.includes('promote'), valid);
     if (valid) assert.ok(calls.indexOf('consume') >= 0 && calls.indexOf('consume') < calls.indexOf('promote'));
     assert.equal(calls.includes('confirmed'), mode === 'success');
+    if (valid) {
+      const row = read().pending ?? read().last;
+      assert.deepEqual(row.consumed, {sha, id:ready.id});
+      assert.equal(read().first, null);
+    }
     assert.ok(!calls.includes('rollback'));
   }
 }
