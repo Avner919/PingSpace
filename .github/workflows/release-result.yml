@@ -1,0 +1,49 @@
+name: Release result
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+
+jobs:
+  notify:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository && github.repository == 'Avner919/PingSpace' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify the original attempt and report interruptions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync, appendFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          const source = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).workflow_run;
+          const repo = 'Avner919/PingSpace';
+          const api = 'https://api.github.com/repos/' + repo + '/actions/';
+          async function get(path) {
+            const response = await fetch(api + path, {redirect:'error',
+              headers:{Authorization:'Bearer ' + process.env.GITHUB_TOKEN}, signal:AbortSignal.timeout(15000)});
+            assert(response.ok);
+            return response.json();
+          }
+          const {id, run_attempt:attempt, head_sha:sha} = source;
+          assert(Number.isSafeInteger(id) && Number.isSafeInteger(attempt) && /^[a-f0-9]{40}$/.test(sha));
+          const workflow = await get('workflows/deploy.yml');
+          const run = await get('runs/' + id + '/attempts/' + attempt);
+          assert(workflow.path === '.github/workflows/deploy.yml' && run.workflow_id === workflow.id);
+          assert(run.id === id && run.run_attempt === attempt && run.head_sha === sha && run.status === 'completed');
+          assert(run.event === 'push' && run.head_branch === 'main' && run.repository.full_name === repo);
+          assert(run.head_repository.full_name === repo && run.conclusion === source.conclusion);
+          // A normal failure already triggers the native Release email. No second failure for it.
+          const interrupted = !['success','failure'].includes(run.conclusion);
+          const outcome = interrupted ? 'interrupted · inspect alias before retry' : run.conclusion;
+          const link = 'https://github.com/' + repo + '/actions/runs/' + id + '/attempts/' + attempt;
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            '[Release ' + id + '/' + attempt + '](' + link + ') · ' + sha + ' · ' + outcome + '\n');
+          if (interrupted) process.exitCode = 1;
+          JS
