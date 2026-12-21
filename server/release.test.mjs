@@ -46,26 +46,24 @@ async function fixture(first = false, cause = '') {
   let revision = 1;
   let journal = {version:1, ...context, previous:active, confirmed:!first, first:first ? {...approval} : null,
     pending:null, last:first ? null : {...context, sha:oldSha, stage:'confirmed', target:active}};
-  const repo = 'Avner919/journal';
-  const fetchImpl = async (url, options) => {
-    const hash = () => revision.toString(16).padStart(40, '0');
-    const file = value => Response.json({type:'file', encoding:'base64', sha:hash(),
-      content:Buffer.from(JSON.stringify(value)).toString('base64')});
-    if (url.endsWith('/' + repo)) return Response.json({full_name:repo, private:true});
-    if (url.includes('/defects/')) {
-      if (cause !== 'defect') return new Response(null, {status:404});
-      return file({...context, sha, id:ready.id, previous:previous.id, run:'42', attempt:'1',
-        http:503, verifiedReleaseDefect:true});
-    }
-    if (options.method !== 'PUT') return file(journal);
-    const data = JSON.parse(options.body);
-    if (data.sha !== hash()) return new Response(null, {status:409});
-    journal = JSON.parse(Buffer.from(data.content, 'base64'));
-    calls.push(journal.pending?.stage ?? journal.last.stage);
-    revision++;
-    return Response.json({content:{sha:hash()}});
-  };
-  const open = () => openJournal({repo, token:'offline', fetchImpl});
+  const hash = () => revision.toString(16).padStart(40, '0');
+  const open = () => openJournal({}, () => ({
+    async read(name = 'release.json') {
+      if (name === 'release.json') return {revision:hash(), data:structuredClone(journal)};
+      assert.equal(name, 'defects/' + sha + '.json');
+      if (cause !== 'defect') return null;
+      return {revision:hash(), data:{...context, sha, id:ready.id, previous:previous.id, run:'42', attempt:'1',
+        http:503, verifiedReleaseDefect:true}};
+    },
+    async write(expected, next, stage) {
+      assert.equal(expected, hash());
+      journal = JSON.parse(JSON.stringify(next));
+      assert.equal(stage, journal.pending?.stage ?? journal.last.stage);
+      calls.push(stage);
+      revision++;
+      return hash();
+    },
+  }));
   const state = await open();
   const ops = {
     provider:{
@@ -187,3 +185,33 @@ for (const action of ['promote','rollback']) {
     }
   });
 }
+
+test('Vercel commands exclude journal credentials and discard sensitive diagnostics', async () => {
+  const {vercel} = await import('../scripts/ci/release.mjs');
+  const {createHash} = await import('node:crypto');
+  const env = {
+    PATH:'offline', VERCEL_PROJECT_ID:context.project, VERCEL_ORG_ID:context.team, VERCEL_TOKEN:'provider',
+    RELEASE_CLI_SHA256:createHash('sha256').update('cli').digest('hex'),
+    RELEASE_JOURNAL_TOKEN:'fixture-private-key', RELEASE_JOURNAL_READ_TOKEN:'fixture-read-token',
+    RELEASE_JOURNAL_KNOWN_HOSTS:'fixture-host', RELEASE_JOURNAL_OWNER_KEY:'fixture-owner',
+  };
+  const secrets = Object.keys(env).filter(key => key.startsWith('RELEASE_JOURNAL_')).map(key => env[key]);
+  const calls = [];
+  const provider = vercel(release, context, {
+    env, readCli:() => 'cli', exportFiles:() => {},
+    execute(cli, args, options) {
+      calls.push({cli, args, options});
+      throw Error(secrets.join(' '));
+    },
+  });
+  await assert.rejects(provider.build(), {message:'vercel-command-failed'});
+  assert.throws(() => provider.promote(ready.id), {message:'vercel-command-failed'});
+  assert.throws(() => provider.rollback(previous.id), {message:'vercel-command-failed'});
+  assert.deepEqual(calls.map(call => call.args[0]), ['deploy','promote','rollback']);
+  for (const {options} of calls) {
+    assert.deepEqual(options.stdio, ['ignore','pipe','pipe']);
+    assert.deepEqual(options.env, {PATH:env.PATH, CI:'true', VERCEL_TELEMETRY_DISABLED:'1',
+      VERCEL_ORG_ID:context.team, VERCEL_PROJECT_ID:context.project, VERCEL_TOKEN:env.VERCEL_TOKEN});
+  }
+  for (const secret of secrets) assert.equal(JSON.stringify(calls).includes(secret), false);
+});

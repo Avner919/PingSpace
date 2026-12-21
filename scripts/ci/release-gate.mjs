@@ -14,7 +14,9 @@ function requireProof(condition) {
 // Read headers rather than dereferencing parents, which may be absent on a shallow runner.
 function capture(commit) {
   requireProof(sha(commit));
-  const raw = execFileSync('git', ['--no-replace-objects', 'cat-file', 'commit', commit], {encoding:'utf8', stdio:['ignore','pipe','pipe']});
+  const raw = execFileSync('git', [
+    '--no-replace-objects', '-c', 'safe.directory=', '-c', 'safe.directory=' + process.cwd(), 'cat-file', 'commit', commit,
+  ], {encoding:'utf8', stdio:['ignore','pipe','pipe'], env:{PATH:process.env.PATH}});
   const headers = raw.split('\n\n', 1)[0].split('\n');
   const [base, head, ...more] = headers.filter(line => line.startsWith('parent ')).map(line => line.slice(7));
   const tree = headers[0].slice(5);

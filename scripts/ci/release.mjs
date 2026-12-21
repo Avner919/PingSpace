@@ -102,12 +102,14 @@ export async function verify(origin, expected, options = {}) {
   return last ?? {ok:false};
 }
 
-function vercel({sha:commit, tree}, {configuration, databases}) {
+export function vercel({sha:commit, tree}, {configuration, databases}, {
+  execute = execFileSync, readCli = readFileSync, exportFiles = exportSource, env = process.env,
+} = {}) {
   const {VERCEL_PROJECT_ID:project, VERCEL_ORG_ID:team, VERCEL_TOKEN:token,
-    RELEASE_CLI_SHA256:digest} = process.env;
+    RELEASE_CLI_SHA256:digest} = env;
   const cli = '/opt/vercel/bin/vercel';
   check(/^prj_[A-Za-z0-9]+$/.test(project) && /^team_[A-Za-z0-9]+$/.test(team) && token);
-  check(createHash('sha256').update(readFileSync(cli)).digest('hex') === digest);
+  check(createHash('sha256').update(readCli(cli)).digest('hex') === digest);
   const hostname = new URL(domain).hostname;
   async function get(path) {
     const res = await fetch('https://api.vercel.com/' + path + '?teamId=' + team, {
@@ -131,10 +133,13 @@ function vercel({sha:commit, tree}, {configuration, databases}) {
   function invoke(args, source = false) {
     const cwd = mkdtempSync(join(tmpdir(), 'pingspace-'));
     try {
-      if (source) exportSource(commit, cwd);
-      return execFileSync(cli, args, {cwd, encoding:'utf8', timeout:900000, stdio:['ignore','pipe','pipe'],
-        env:{PATH:process.env.PATH, CI:'true', VERCEL_TELEMETRY_DISABLED:'1',
+      if (source) exportFiles(commit, cwd);
+      return execute(cli, args, {cwd, encoding:'utf8', timeout:900000, stdio:['ignore','pipe','pipe'],
+        env:{PATH:env.PATH, CI:'true', VERCEL_TELEMETRY_DISABLED:'1',
           VERCEL_ORG_ID:team, VERCEL_PROJECT_ID:project, VERCEL_TOKEN:token}}).trim();
+    } catch {
+      // Child process errors can contain the command, stdout and stderr.
+      throw Error('vercel-command-failed');
     } finally {
       rmSync(cwd, {force:true, recursive:true});
     }
@@ -288,7 +293,9 @@ function notify(commit, stage) {
 }
 
 async function production(release) {
-  const {GITHUB_RUN_ID:run, GITHUB_RUN_ATTEMPT:attempt, RELEASE_JOURNAL_REPO:repo, RELEASE_JOURNAL_TOKEN:token} = process.env;
+  const {GITHUB_RUN_ID:run, GITHUB_RUN_ATTEMPT:attempt, RELEASE_JOURNAL_REPO:repo,
+    RELEASE_JOURNAL_TOKEN:token, RELEASE_JOURNAL_READ_TOKEN:readToken,
+    RELEASE_JOURNAL_KNOWN_HOSTS:knownHosts, RELEASE_JOURNAL_OWNER_KEY:ownerKey} = process.env;
   check(process.env.GITHUB_SHA === release.sha && process.env.RELEASE_TREE === release.tree
     && process.env.GITHUB_REF === 'refs/heads/main' && process.env.GITHUB_EVENT_NAME === 'push');
   const log = stage => {
@@ -299,7 +306,8 @@ async function production(release) {
   };
   // No journal or provider credentials in subsequent Git subprocesses.
   delete process.env.RELEASE_JOURNAL_TOKEN;
-  const state = await openJournal({repo, token});
+  delete process.env.RELEASE_JOURNAL_READ_TOKEN;
+  const state = await openJournal({repo, token, readToken, knownHosts, ownerKey});
   const provider = vercel(release, state);
   delete process.env.VERCEL_TOKEN;
   const ops = {provider, run, attempt, current:() => current(release), probe:verify, log};
