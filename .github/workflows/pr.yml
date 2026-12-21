@@ -26,6 +26,39 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - &capture
+        name: Capture checkout proof
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Read the merge headers directly, even with a shallow checkout.
+          merge=$(git rev-parse HEAD)
+          headers=$(git cat-file -p HEAD | sed '/^$/,$d')
+          tree=$(printf '%s\n' "$headers" | sed -n 's/^tree //p')
+          mapfile -t parents < <(printf '%s\n' "$headers" | sed -n 's/^parent //p')
+          [[ "$merge" == "$GITHUB_SHA" && "${#parents[@]}" == 2 ]]
+          [[ "${parents[0]}" == "$BASE" && "${parents[1]}" == "$PR_HEAD" ]]
+          for value in "$merge" "$tree" "$BASE" "$PR_HEAD"; do
+            [[ "$value" =~ ^[0-9a-f]{40}$ ]]
+          done
+          for value in "$PR" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"; do
+            [[ "$value" =~ ^[1-9][0-9]*$ ]]
+          done
+          [[ "$SUITE" == node || "$SUITE" == playwright ]]
+          printf '{"suite":"%s","pr":%s,"head":"%s","base":"%s","merge":"%s","tree":"%s","run":%s,"attempt":%s}\n' \
+            "$SUITE" "$PR" "$PR_HEAD" "$BASE" "$merge" "$tree" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            > "$RUNNER_TEMP/proof.json"
+      - &proof
+        name: Upload checkout proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proof-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.SUITE }}
+          path: ${{ runner.temp }}/proof.json
+          retention-days: 7
+          if-no-files-found: error
       - &runtime
         name: Set up Node
         id: runtime
