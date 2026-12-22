@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      eligible: ${{ steps.admit.outputs.eligible }}
+      sha: ${{ steps.admit.outputs.sha }}
+      tree: ${{ steps.admit.outputs.tree }}
+      run: ${{ steps.admit.outputs.run }}
+      attempt: ${{ steps.admit.outputs.attempt }}
+    steps:
+      - name: Checkout merged revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify reviewed merge and checkout evidence
+        id: admit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/release-gate.mjs admit --commit "$GITHUB_SHA"
+      - name: Require reviewed production image before exposing secrets
+        id: image
+        env:
+          IMAGE: ${{ vars.RELEASE_IMAGE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$IMAGE" =~ ^ghcr\.io/avner919/[a-z0-9._-]+@sha256:[a-f0-9]{64}$ ]]; then
+            echo 'Production blocked pending approved image, CLI, release queue and protected journal.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+  production:
+    needs: gate
+    if: success() && needs.gate.outputs.eligible == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: production
+    container:
+      image: ${{ needs.gate.outputs.image }}
+    concurrency:
+      group: pingspace-production
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+    env:
+      RELEASE_SHA: ${{ needs.gate.outputs.sha }}
+      PROOF_RUN: ${{ needs.gate.outputs.run }}
+      PROOF_ATTEMPT: ${{ needs.gate.outputs.attempt }}
+      RELEASE_TREE: ${{ needs.gate.outputs.tree }}
+      PRODUCTION_URL: https://pingspace-tau.vercel.app
+    steps:
+      - name: Checkout admitted merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Read build plan
+        id: plan
+        run: node scripts/ci/release.mjs plan --commit "$RELEASE_SHA"
+      - name: Publish admitted revision and verify domain
+        id: publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_JOURNAL_REPO: ${{ vars.RELEASE_JOURNAL_REPO }}
+          RELEASE_JOURNAL_TOKEN: ${{ secrets.RELEASE_JOURNAL_TOKEN }}
+          RELEASE_JOURNAL_READ_TOKEN: ${{ secrets.RELEASE_JOURNAL_READ_TOKEN }}
+          RELEASE_JOURNAL_KNOWN_HOSTS: ${{ vars.RELEASE_JOURNAL_KNOWN_HOSTS }}
+          RELEASE_JOURNAL_OWNER_KEY: ${{ vars.RELEASE_JOURNAL_OWNER_KEY }}
+          RELEASE_CLI_SHA256: ${{ vars.RELEASE_CLI_SHA256 }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: node scripts/ci/release.mjs publish --commit "$RELEASE_SHA"
+      - name: Record incomplete release for native Actions notification
+        if: failure() && steps.plan.outcome == 'success' && steps.publish.outputs.final != 'true'
+        run: node scripts/ci/release.mjs notify --commit "$RELEASE_SHA"

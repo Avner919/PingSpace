@@ -4,7 +4,40 @@ import { createPlayersStore } from './players-store.mjs';
 import { createSparringService } from './sparring.mjs';
 import {createDeepSeekParser} from './deepseek.mjs';
 export const COOKIE_NAME = 'pingspace_session';
-export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '.data', 'pingspace.sqlite'), now, store: suppliedStore, publicOrigin = process.env.PINGSPACE_PUBLIC_ORIGIN, players = createPlayersStore(), sparringRepository, deepseek } = {}) {
+function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); }
+
+function healthResponse(releaseSha, ready) {
+  const sha = typeof releaseSha === 'string' && /^[a-f0-9]{40}$/.test(releaseSha) ? releaseSha : null;
+  return { ok: ready && sha !== null, sha };
+}
+
+let activeHealth = 0;
+
+export async function serveHealth(res, releaseSha, probe) {
+  const started = performance.now();
+  let ready = false;
+  if (activeHealth < 2) {
+    activeHealth++;
+    const controller = new AbortController();
+    const deadline = Promise.withResolvers();
+    const timer = setTimeout(() => deadline.resolve(false), 7500);
+    try {
+      ready = await Promise.race([probe(controller.signal), deadline.promise]) === true
+        && performance.now() - started < 8000;
+    } catch {
+      // A probe error may contain a connection string or an upstream response.
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      activeHealth--;
+    }
+  }
+  const data = healthResponse(releaseSha, ready);
+  if (!data.ok) console.error('Health unavailable', Math.round(performance.now() - started));
+  json(res, data.ok ? 200 : 503, data);
+}
+
+export function createApi({ releaseSha = process.env.RELEASE_SHA, dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '.data', 'pingspace.sqlite'), now, store: suppliedStore, publicOrigin = process.env.PINGSPACE_PUBLIC_ORIGIN, players = createPlayersStore(), sparringRepository, deepseek } = {}) {
   const store = suppliedStore || createStore({ dbPath, now });
   const limits = new Map();
   const sparring = createSparringService({repo:sparringRepository,players,now,parseDraft:createDeepSeekParser({...deepseek,now})});
@@ -15,7 +48,6 @@ export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '
     const secure = req.socket.encrypted || process.env.VERCEL === '1' || publicOrigin?.startsWith('https:');
     res.setHeader('Set-Cookie', `${COOKIE_NAME}=${token || ''}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${token ? 30 * 86400 : 0}${secure ? '; Secure' : ''}`);
   }
-  function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(JSON.stringify(data)); }
   async function body(req) {
     if (!req.headers['content-type']?.startsWith('application/json') || req.headers['x-pingspace-client'] !== '1') throw new ApiError(403, 'Запрос отклонён. Обновите страницу.');
     const expected = publicOrigin || `${(req.socket.encrypted || process.env.VERCEL === '1') ? 'https' : 'http'}://${req.headers.host}`;
@@ -32,12 +64,18 @@ export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '
     if (!entry || time >= entry.until) { if (limits.size > 1000) limits.clear(); limits.set(key, { attempts: 1, until: time + 15 * 60000 }); }
     else if (++entry.attempts > 20) throw new ApiError(429, 'Слишком много попыток. Попробуйте через 15 минут.');
   }
+  async function health(signal) {
+    const results = await Promise.all([store.health(signal), players.health(signal)]);
+    return results.every(value => value === true);
+  }
   async function handle(req, res) {
     try {
       const path = new URL(req.url, 'http://localhost').pathname;
+      if (req.method === 'GET' && path === '/api/health') {
+        return serveHealth(res, releaseSha, health);
+      }
       const token = cookie(req);
       const user = await store.sessionUser(token);
-      if (req.method === 'GET' && path === '/api/health') return json(res, 200, { ok: true });
       if (req.method === 'GET' && path === '/api/state') return json(res, 200, await store.state(user));
       if (req.method === 'GET' && path === '/api/player') {
         if (!user) throw new ApiError(401, 'Войдите в аккаунт.');
@@ -90,5 +128,5 @@ export function createApi({ dbPath = resolve(process.env.PINGSPACE_DATA_DIR || '
       else res.end();
     }
   }
-  return { handle, close: store.close, store };
+  return { handle, health, close: store.close, store };
 }
