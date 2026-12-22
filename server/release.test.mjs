@@ -215,3 +215,36 @@ test('Vercel commands exclude journal credentials and discard sensitive diagnost
   }
   for (const secret of secrets) assert.equal(JSON.stringify(calls).includes(secret), false);
 });
+
+test('Protected health sends the bypass only to the inspected deployment without redirects or secret diagnostics', async () => {
+  const {vercel} = await import('../scripts/ci/release.mjs');
+  const {createHash} = await import('node:crypto');
+  const bypass = 'fixture-bypass';
+  const calls = [], reports = [];
+  const provider = vercel(release, context, {
+    bypass, readCli:() => 'cli',
+    env:{VERCEL_PROJECT_ID:context.project, VERCEL_ORG_ID:context.team, VERCEL_TOKEN:'provider',
+      RELEASE_CLI_SHA256:createHash('sha256').update('cli').digest('hex')},
+    async fetchImpl(url, init) {
+      calls.push([url, init.headers['x-vercel-protection-bypass'], init.redirect, init.method ?? 'GET']);
+      if (url.includes('/v4/aliases/')) return Response.json({
+        alias:new URL(domain).hostname, projectId:context.project, deploymentId:previous.id,
+      });
+      if (url.includes('/v13/deployments/')) return Response.json({
+        id:previous.id, projectId:context.project, team:{id:context.team}, url:new URL(previous.url).hostname,
+        target:'production', readyState:'READY', meta:{releaseSha:oldSha,
+          releaseConfiguration:context.configuration, releaseDatabases:context.databases},
+      });
+      if (url.startsWith(domain)) return Response.json({ok:true, sha});
+      return new Response(bypass, {status:302, headers:{Location:'https://other.vercel.app/'}});
+    },
+  });
+  const options = {once:true, report:row => reports.push(row)};
+  await provider.active();
+  await assert.rejects(provider.probe('https://other.vercel.app', oldSha, options), /unverified/);
+  assert.equal((await provider.probe(domain, sha, options)).ok, true);
+  assert.equal((await provider.probe(previous.url, oldSha, options)).ok, false);
+  assert.deepEqual(calls.map(call => call[1]), [undefined, undefined, undefined, bypass]);
+  assert.deepEqual(calls.at(-1), [previous.url + '/api/health', bypass, 'error', 'GET']);
+  assert.equal(JSON.stringify(reports).includes(bypass), false);
+});
