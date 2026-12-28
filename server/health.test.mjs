@@ -102,3 +102,54 @@ test('Vercel health reports the known SHA on cold start failure', async t => {
   await handler(get, res);
   check(res, 503);
 });
+
+test('Vercel discards a stalled PostgreSQL startup before the health deadline and retries', async t => {
+  const { Pool } = await import('@neondatabase/serverless');
+  const { EventEmitter } = await import('node:events');
+  const { default: handler } = await import('../api/index.mjs?startup');
+  const env = {
+    DATABASE_URL: 'postgres://example.invalid/local', RELEASE_SHA: sha,
+    SUPABASE_URL: 'https://example.invalid', SUPABASE_SECRET_KEY: 'local'
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+  t.mock.method(globalThis, 'fetch', async () => Response.json([]));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stalled = new Promise(() => {});
+  const releases = [];
+  let attempts = 0;
+  let locked = false;
+  t.mock.method(Pool.prototype, 'connect', async () => {
+    const startup = ++attempts;
+    return Object.assign(new EventEmitter(), {
+      release(discard) { releases.push([startup, discard]); },
+      async query(sql) {
+        if (startup === 1 && sql.includes('pg_advisory_xact_lock')) {
+          locked = true;
+          return stalled;
+        }
+        if (sql.includes('ROLLBACK')) return stalled;
+        if (sql.includes('SELECT 1 AS ok')) return [{}, {}, { rows: [{ ok: 1 }] }];
+      }
+    });
+  });
+  t.mock.method(Pool.prototype, 'end', () => stalled);
+  const first = response();
+  const pending = handler(get, first);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(locked, true);
+  t.mock.timers.tick(7499);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(releases, [[1, true]]);
+  check(first, 503);
+  await pending;
+  const retry = response();
+  await handler(get, retry);
+  check(retry, 200);
+});
