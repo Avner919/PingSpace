@@ -126,7 +126,7 @@ npm run test:sparring:live
 - `product/product-roadmap.md` — разделы продукта.
 - `product/data-shape/data-shape.md` — концептуальная модель.
 - `design.md` — дизайн по референсу https://pingpod.com/ . Собственный логотип PingSpace, локальные шрифты Apercu и отредактированная hero-фотография.
-- [Архив выпуска с Gemini](docs/gemini-release.md)
+- [Архив выпуска за ноябрь 2026 года](docs/release-2026-11.md)
 
 ## Выпуск на Vercel
 
