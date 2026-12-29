@@ -7,15 +7,48 @@ import {ApiError,normalizeEmail,passwordRecord,publicUser} from './store.mjs';
 import {makeBooking,cancelBooking,dayList} from '../src/booking.mjs';
 const derive=promisify(scrypt);
 const tokenHash=t=>createHash('sha256').update(t).digest('hex');
+// Keep the entire cold start below the 7.5 s health deadline, including acquisition.
+async function initializeSchema(pool, schema) {
+ const failure = Promise.withResolvers();
+ const timer = setTimeout(() => failure.reject(Error('Postgres startup timeout')), 7000);
+ let client;
+ let finished = false;
+ function fail(error) { failure.reject(error); }
+ try {
+  const startup = pool.connect().then(connection => {
+   if (finished) return connection.release(true);
+   client = connection;
+   client.once('error', fail);
+   return client.query(`BEGIN;
+    SET LOCAL lock_timeout = '2s';
+    SET LOCAL statement_timeout = '3s';
+    SELECT pg_advisory_xact_lock(918734);
+    ${schema}
+    COMMIT`);
+  });
+  await Promise.race([startup, failure.promise]);
+ } catch (error) {
+  // Destroying the connection aborts its transaction even if SQL no longer responds.
+  client?.release(true);
+  void pool.end().catch(() => {});
+  throw error;
+ } finally {
+  finished = true;
+  clearTimeout(timer);
+  client?.off('error', fail);
+ }
+ client.release();
+}
+
 export async function createPostgresStore({connectionString=process.env.DATABASE_URL,now=()=>new Date()}={}) {
  if(!connectionString)throw Error('DATABASE_URL is required');
  const pool=new Pool({connectionString,max:3,connectionTimeoutMillis:15000,idleTimeoutMillis:10000});
  pool.on('error',()=>console.error('Postgres connection unavailable'));
  async function tx(fn){const client=await pool.connect();try{await client.query('BEGIN');await client.query('SELECT pg_advisory_xact_lock(918734)');const result=await fn(client);await client.query('COMMIT');return result;}catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}}
- try{await tx(c=>c.query(`CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,role TEXT NOT NULL CHECK(role IN ('player','admin')),salt TEXT NOT NULL,password_hash TEXT NOT NULL,created_at TEXT NOT NULL);
+ await initializeSchema(pool, `CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,email TEXT NOT NULL UNIQUE,role TEXT NOT NULL CHECK(role IN ('player','admin')),salt TEXT NOT NULL,password_hash TEXT NOT NULL,created_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires_at BIGINT NOT NULL);
  CREATE TABLE IF NOT EXISTS bookings(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),data JSONB NOT NULL);
- CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id); CREATE INDEX IF NOT EXISTS bookings_user ON bookings(user_id);`));}catch(e){await pool.end();throw e;}
+ CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id); CREATE INDEX IF NOT EXISTS bookings_user ON bookings(user_id);`);
  const all=async(c=pool)=>(await c.query('SELECT data FROM bookings')).rows.map(r=>r.data);
  // A health timeout must never change connection settings for booking transactions.
  let waiting = 0;

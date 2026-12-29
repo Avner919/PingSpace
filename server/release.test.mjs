@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -66,6 +67,7 @@ async function fixture(first = false, cause = '') {
   }));
   const state = await open();
   const ops = {
+    startedMs:Date.now(),
     provider:{
       project:context.project, team:context.team, active:async () => active,
       async build() { calls.push('build'); return ready; },
@@ -82,6 +84,47 @@ async function fixture(first = false, cause = '') {
   };
   return {state, ops, calls, open, read:() => journal};
 }
+
+test('Production reserves time for verification and recovery before consent and promotion', async () => {
+  const {publish} = await import('../scripts/ci/release.mjs');
+  assert.equal(jobs.production['timeout-minutes'], 240);
+  assert.equal(jobs.production.env.RELEASE_STARTED_MS, '${{ needs.gate.outputs.started }}');
+  for (const first of [true, false]) {
+    const {state, ops, calls} = await fixture(first);
+    // Time runs short during the last guard, after the candidate is ready.
+    ops.now = () => ops.startedMs + (calls.includes(first ? 'ready' : 'promoting') ? 77 : 0) * 60000;
+    await assert.rejects(publish(release, ops, state), /insufficient-time/);
+    assert.ok(calls.includes(first ? 'ready' : 'promoting'));
+    assert.ok(!calls.includes('consume') && !calls.includes('promote') && !calls.includes('rollback'));
+  }
+  await verifyFirstRelease(publish);
+  await verifyRollback(publish);
+});
+
+test('Local verify reports safe attempts and failure without exposing responses or exceptions', () => {
+  const stub = `
+    import timers from 'node:timers/promises';
+    import {syncBuiltinESMExports} from 'node:module';
+    let ms = 0;
+    globalThis.performance = {now:() => ms};
+    timers.setTimeout = async wait => { ms += wait; };
+    syncBuiltinESMExports();
+    globalThis.fetch = async () => {
+      if (ms > 0) throw Error('private-error');
+      return Response.json({ok:false, sha:'${oldSha}', token:'private-body'}, {status:503});
+    };
+  `;
+  const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(stub),
+    'scripts/ci/release.mjs', 'verify', '--commit', sha], {
+    env:{PRODUCTION_URL:domain, VERCEL_TOKEN:'private-token'}, encoding:'utf8', timeout:10000,
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout.trim().split(/\r?\n/).length, 12);
+  assert.ok(result.stdout.includes('domain 1 HTTP 503 ok false expected ' + sha + ' observed ' + oldSha));
+  assert.ok(result.stdout.includes('domain 12 HTTP - ok - expected ' + sha + ' observed -'));
+  assert.equal(result.stderr.trim(), 'Verification failed. Domain health did not confirm the expected revision.');
+  assert.doesNotMatch(result.stdout + result.stderr, /private-|token/);
+});
 
 test('A changed main or alias and interrupted retries cannot publish stale or duplicate revisions', async () => {
   assert.equal(jobs.production.concurrency?.['cancel-in-progress'], false);

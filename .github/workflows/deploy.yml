@@ -17,6 +17,7 @@ jobs:
       pull-requests: read
     outputs:
       image: ${{ steps.image.outputs.image }}
+      started: ${{ steps.image.outputs.started }}
       eligible: ${{ steps.admit.outputs.eligible }}
       sha: ${{ steps.admit.outputs.sha }}
       tree: ${{ steps.admit.outputs.tree }}
@@ -49,13 +50,14 @@ jobs:
             echo 'Production blocked pending approved image, CLI, release queue and protected journal.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          echo "started=$(date +%s%3N)" >> "$GITHUB_OUTPUT"
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
   production:
     needs: gate
     if: success() && needs.gate.outputs.eligible == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 240
     environment: production
     container:
       image: ${{ needs.gate.outputs.image }}
@@ -69,6 +71,7 @@ jobs:
       checks: read
       pull-requests: read
     env:
+      RELEASE_STARTED_MS: ${{ needs.gate.outputs.started }}
       RELEASE_SHA: ${{ needs.gate.outputs.sha }}
       PROOF_RUN: ${{ needs.gate.outputs.run }}
       PROOF_ATTEMPT: ${{ needs.gate.outputs.attempt }}

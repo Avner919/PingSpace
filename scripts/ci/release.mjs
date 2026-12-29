@@ -11,6 +11,14 @@ const domain = 'https://pingspace-tau.vercel.app';
 const health = '/api/health';
 const intervalMs = 10_000;
 const deadlineMs = 120_000;
+const minute = 60_000;
+const cliMs = 15 * minute;
+const jobMs = 240 * minute;
+// Four guards (paginated proof, ref, alias and journal), four journal
+// transitions with readback, defect evidence, two probes and final reporting.
+const guardMs = 23 * minute;
+const transitionMs = 8 * minute;
+const recoveryMs = 2 * cliMs + 2 * deadlineMs + 4 * (guardMs + transitionMs) + 6 * minute;
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const deployment = value => /^dpl_[A-Za-z0-9]+$/.test(value);
 const git = (...args) => execFileSync('git', [
@@ -21,8 +29,9 @@ const git = (...args) => execFileSync('git', [
 function check(condition) {
   if (!condition) throw Error('unverified');
 }
-function summary(line) {
+function summary(line, fallback = console.log) {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n\n');
+  else fallback(line);
 }
 
 function plan(commit) {
@@ -136,7 +145,7 @@ export function vercel({sha:commit, tree}, {configuration, databases}, {
     const cwd = mkdtempSync(join(tmpdir(), 'pingspace-'));
     try {
       if (source) exportFiles(commit, cwd);
-      return execute(cli, args, {cwd, encoding:'utf8', timeout:900000, stdio:['ignore','pipe','pipe'],
+      return execute(cli, args, {cwd, encoding:'utf8', timeout:cliMs, killSignal:'SIGKILL', stdio:['ignore','pipe','pipe'],
         env:{PATH:env.PATH, CI:'true', VERCEL_TELEMETRY_DISABLED:'1',
           VERCEL_ORG_ID:team, VERCEL_PROJECT_ID:project, VERCEL_TOKEN:token}}).trim();
     } catch {
@@ -186,7 +195,14 @@ export function vercel({sha:commit, tree}, {configuration, databases}, {
 // Only the production queue may write. The owner pauses manual changes while
 // releasing. GitHub and Vercel reads cannot make the cross-system switch atomic.
 export async function publish(release, ops, state) {
-  const {provider, probe, log, run, attempt} = ops;
+  const {provider, probe, log, run, attempt, startedMs, now = Date.now} = ops;
+  function requireBudget(extra = 0) {
+    const elapsed = now() - startedMs;
+    if (!Number.isSafeInteger(startedMs) || elapsed < 0 || !(elapsed + extra + recoveryMs <= jobMs)) {
+      log('insufficient-time');
+      throw Error('insufficient-time');
+    }
+  }
   const {project, team} = provider;
   const {previous, confirmed, first, configuration, databases} = state;
   const {sha:commit, tree, base, head} = release;
@@ -242,6 +258,7 @@ export async function publish(release, ops, state) {
 
   // The reservation is unique by project and merge across attempts. After a
   // crash an unresolved reservation forces reconciliation, never another build.
+  requireBudget(cliMs);
   check(await state.reserve(key) === true);
   await save('building', previous);
   await guard(previous);
@@ -253,10 +270,12 @@ export async function publish(release, ops, state) {
     check(await priorHealthy());
   } else {
     await guard(previous);
+    requireBudget(2 * transitionMs + guardMs);
     check(await state.consume(first, {...key, target:ready}) === true);
   }
   await save('promoting', ready);
   await guard(previous);
+  requireBudget();
   const actual = await switchAndProbe(() => provider.promote(ready.id), ready, 'domain');
   await save('verifying', ready);
   if (actual.ok) {
@@ -321,7 +340,8 @@ async function production(release, bypass) {
   const state = await openJournal({repo, token, readToken, knownHosts, ownerKey});
   const provider = vercel(release, state, {bypass});
   delete process.env.VERCEL_TOKEN;
-  const ops = {provider, run, attempt, current:() => current(release), probe:provider.probe, log};
+  const ops = {provider, run, attempt, startedMs:Number(process.env.RELEASE_STARTED_MS),
+    current:() => current(release), probe:provider.probe, log};
   await publish(release, ops, state);
 }
 
@@ -330,7 +350,13 @@ async function main([command, option, commit, ...args]) {
   if (command === 'plan') return console.log(JSON.stringify(plan(commit)));
   if (command === 'notify') return notify(commit, 'incomplete · reconcile alias and journal before retry');
   check(process.env.PRODUCTION_URL === domain);
-  if (command === 'verify') return check((await verify(domain, commit)).ok);
+  if (command === 'verify') {
+    if (!(await verify(domain, commit)).ok) {
+      summary('Verification failed. Domain health did not confirm the expected revision.', console.error);
+      process.exitCode = 1;
+    }
+    return;
+  }
   check(command === 'publish' && process.env.RELEASE_SHA === commit);
   const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
   delete process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
@@ -340,7 +366,9 @@ async function main([command, option, commit, ...args]) {
 
 if (import.meta.main) {
   main(process.argv.slice(2)).catch(() => {
-    summary('Release failed. Check the last recorded stage, alias and protected journal before retrying.');
+    summary(process.argv[2] === 'verify'
+      ? 'Verification failed. Check PRODUCTION_URL and --commit.'
+      : 'Release failed. Check the last recorded stage, alias and protected journal before retrying.', console.error);
     process.exitCode = 1;
   });
 }
