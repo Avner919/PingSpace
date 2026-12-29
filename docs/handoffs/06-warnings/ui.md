@@ -2,7 +2,7 @@
 
 base 043c6251c5a3691cb219048f837cc1b571d8a47d
 assignment 833666133f441b5a4a136012d1244d767e11c46b
-work 722f24d116342809140b41a13f9dea4f0a368f5b
+work 788feb4933832a57523bfa6f10c46a528ce70fde
 
 ## Задача
 
@@ -11,6 +11,8 @@ UI в codex/team/ui, 06-warnings, 06-review v1. Для WR-02 разрешён �
 ## Изменения
 
 В .github/workflows/pr.yml общий шаг диагностики сразу после checkout проверяет исходы Capture checkout proof и Upload checkout proof. Имена задач, повторы и API приложения сохранены. В server/pr-diagnostics.test.mjs подменяются статусы шагов. Тест исполняет Bash из workflow и сверяет код выхода, текст отчёта, сводку и признак загрузки для обоих отказов в обеих задачах.
+
+После ревью №22 поддерживает GIT_BASH_PATH для нестандартного расположения Git Bash в Windows. Оркестратор повторил тот же сценарий без пропусков. Критерии сохранены.
 
 ## Самопроверка
 
