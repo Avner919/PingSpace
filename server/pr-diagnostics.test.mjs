@@ -5,7 +5,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const bash = process.platform === 'win32' ? join(process.env.ProgramFiles, 'Git/bin/bash.exe') : 'bash';
+const bash = process.platform === 'win32'
+  ? process.env.GIT_BASH_PATH || join(process.env.ProgramFiles, 'Git/bin/bash.exe')
+  : 'bash';
 
 test('PR diagnostics identify the failed checkout proof step in both suites', t => {
   const workflow = readFileSync(new URL('../.github/workflows/pr.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
