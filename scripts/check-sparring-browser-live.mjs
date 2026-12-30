@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
-import {readFile,mkdir,writeFile} from 'node:fs/promises';
+import {access,readFile,mkdir,writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {chromium,expect} from '@playwright/test';
 const base=process.env.PINGSPACE_TEST_URL||'http://127.0.0.1:5180';
 const errors=[],checks=[];let browser,fixturesCreated=false;
 function fixtures(...args){execFileSync(process.execPath,['scripts/check-sparring-live.mjs',...args],{stdio:'ignore',windowsHide:true});}
+const fixtureFile='.artifacts/sparring-qa.json';
+const cleanupHint='QA data may remain. Verify that the file belongs to this run and the target environment is correct before running node scripts/check-sparring-live.mjs --cleanup manually.';
+async function reportSetupFailure(){
+ // A previous run may own this file. Never clean up based on its presence alone.
+ try{
+  await access(fixtureFile);
+ }catch(error){
+  if(error.code==='ENOENT')console.error('FAIL: fixture setup.',fixtureFile,'not found.');
+  else console.error('FAIL: fixture setup. Could not check',fixtureFile,cleanupHint);
+  return;
+ }
+ console.error('FAIL: fixture setup. Found',fixtureFile,cleanupHint);
+}
 async function login(page,account){
  await page.goto(base);
  await page.getByRole('button',{name:'Войти',exact:true}).click();
@@ -34,7 +47,7 @@ async function publish(page,date){
 }
 try{
  fixtures('--keep-fixtures');fixturesCreated=true;
- const fixture=JSON.parse(await readFile('.artifacts/sparring-qa.json','utf8'));
+ const fixture=JSON.parse(await readFile(fixtureFile,'utf8'));
  browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL||'chrome',headless:true});
  const desktop=await browser.newContext({viewport:{width:1365,height:1000}});
  const mobile=await browser.newContext({viewport:{width:375,height:812}});
@@ -100,10 +113,11 @@ try{
 }catch{
  // Playwright and assertion errors can include credentials, chat text or API responses.
  process.exitCode=1;
- console.error('FAIL: browser acceptance after',checks.length,'completed checks');
+ if(!fixturesCreated)await reportSetupFailure();
+ else console.error('FAIL: browser acceptance after',checks.length,'completed checks');
 }finally{
  try{await browser?.close();}catch{process.exitCode=1;console.error('FAIL: browser shutdown');}
  try{if(fixturesCreated)fixtures('--cleanup');}catch{
-  process.exitCode=1;console.error('FAIL: fixture cleanup. Retry node scripts/check-sparring-live.mjs --cleanup');
+  process.exitCode=1;console.error('FAIL: fixture cleanup.',cleanupHint);
  }
 }
