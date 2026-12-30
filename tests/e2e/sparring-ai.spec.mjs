@@ -35,7 +35,12 @@ async function open(page,draftStatus,draftResponse){
  await page.goto('/');
  await page.getByRole('button',{name:'Найти партнёра',exact:true}).click();
  await expect(page.getByLabel('Пожелания AI-помощнику')).toBeVisible();
- return {bodies,starts:()=>page.evaluate(()=>window.sparringStarts)};
+ const starts=()=>page.evaluate(()=>window.sparringStarts);
+ async function expectNoPublication(){
+  expect(await starts()).toEqual([]);
+  expect(bodies).toHaveLength(0);
+ }
+ return {bodies,starts,expectNoPublication};
 }
 test('provider failure leaves the manual request form usable',async({page})=>{
  const {bodies}=await open(page,503,{error:'DeepSeek временно недоступен. Попробуйте позже или заполните форму вручную.'});
@@ -51,23 +56,19 @@ test('provider failure leaves the manual request form usable',async({page})=>{
  expect(bodies.at(-1)).toMatchObject({start:1140,duration:60,consent:true,expectedUserId:'account-alice'});
 });
 test('incomplete AI draft asks for details without publishing a request',async({page})=>{
- const {bodies}=await open(page,200,{draft:{date:null,start:null,duration:60,ratingMin:null,ratingMax:null},questions:['На какую дату ищем партнёра?','Во сколько хотите начать?']});
+ const {expectNoPublication}=await open(page,200,{draft:{date:null,start:null,duration:60,ratingMin:null,ratingMax:null},questions:['На какую дату ищем партнёра?','Во сколько хотите начать?']});
  await page.getByLabel('Пожелания AI-помощнику').fill('Вечером на час');
  await page.getByRole('button',{name:'Подобрать условия с AI',exact:true}).click();
  await expect(page.locator('.sparring-questions')).toContainText('На какую дату');
  await expect(page.getByLabel('Дата спарринга',{exact:true})).toHaveValue('');
  await expect(page.getByLabel('Начало спарринга',{exact:true})).toHaveValue('');
  await expect(page.getByRole('button',{name:'Опубликовать заявку',exact:true})).toBeDisabled();
- expect(bodies).toHaveLength(0);
+ await expectNoPublication();
 });
 test('a complete draft publishes edited conditions only after consent and submission',async({page})=>{
  const [,tomorrow,next]=dayList();
  const draft={date:tomorrow.key,start:1080,duration:60,ratingMin:700,ratingMax:1000};
- const {bodies,starts}=await open(page,200,{draft,questions:[]});
- async function expectNoPublication(){
-  expect(await starts()).toEqual([]);
-  expect(bodies).toHaveLength(0);
- }
+ const {bodies,starts,expectNoPublication}=await open(page,200,{draft,questions:[]});
  const consent=page.locator('.sparring-consent input');
  const submit=page.getByRole('button',{name:'Опубликовать заявку',exact:true});
  const date=page.getByLabel('Дата спарринга',{exact:true});

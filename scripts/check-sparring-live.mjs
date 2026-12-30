@@ -16,11 +16,17 @@ async function rest(table,path,options={}){const r=await fetch(new URL('/rest/v1
 async function cleanup(fixture){const pool=new Pool({connectionString});let failed=false;for(const account of fixture.accounts){if(!account.id)continue;assert.equal(account.email,'qa-sparring-'+fixture.marker+'-'+account.index+'@example.test');try{await rest('players','?account_id=eq.'+account.id+'&nickname=eq.'+account.nickname,{method:'DELETE'});await pool.query('DELETE FROM users WHERE id=$1 AND email=$2',[account.id,account.email]);}catch{failed=true;}}await pool.end();if(failed)throw Error('QA cleanup failed; retry --cleanup');await unlink(fixtureFile).catch(e=>{if(e.code!=='ENOENT')throw e;});console.log('QA accounts, requests, conversations and messages cleaned.');}
 if(cleanupOnly){const fixture=JSON.parse(await readFile(fixtureFile,'utf8'));await cleanup(fixture);process.exit(0);}
 await mkdir(resolve('.artifacts'),{recursive:true});
-try{await readFile(fixtureFile);throw Error('QA fixtures already exist; use --cleanup first.');}catch(e){if(e.code!=='ENOENT')throw e;}
-await rest('sparring_requests','?select=id&limit=0');
 const fixture={marker:crypto.randomUUID(),accounts:[],date:dayList()[1].key};
+// Only the process that reserves the file may enter the cleanup block.
+try{
+ await writeFile(fixtureFile,JSON.stringify(fixture),{flag:'wx',mode:0o600});
+}catch(error){
+ if(error.code==='EEXIST')throw Error('QA fixtures already exist. Wait for the run to finish and verify ownership and the target environment before using --cleanup.');
+ throw error;
+}
 let store,server,passed=false;
 try{
+ await rest('sparring_requests','?select=id&limit=0');
  store=await createPostgresStore({connectionString});
  const api=createApi({store,players:createPlayersStore(config),sparringRepository:createSparringRepository(config)});
  server=createServer((req,res)=>void api.handle(req,res));await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok);});const base='http://127.0.0.1:'+server.address().port;
