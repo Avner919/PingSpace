@@ -2,14 +2,31 @@ import {test,expect} from '@playwright/test';
 import {dayList} from '../../src/booking.mjs';
 async function open(page,draftStatus,draftResponse){
  const state={needsProfile:false,profile:{id:'player-alice',nickname:'alice',rating:null},requests:[],recommendations:[],conversations:[]};
- let published=null;
+ const bodies=[];
+ // Перехват маршрута асинхронный. Порядок submit и fetch фиксируем в самой странице.
+ await page.addInitScript(()=>{
+  let order=0,submitOrder=null;
+  const starts=window.sparringStarts=[];
+  document.addEventListener('submit',event=>{
+   if(event.target.matches('form.sparring-form'))submitOrder=++order;
+  },true);
+  const originalFetch=window.fetch;
+  window.fetch=function(...args){
+   const [input,init]=args;
+   const method=init?.method??input?.method;
+   if(method?.toUpperCase()==='POST'&&new URL(input instanceof Request?input.url:input,document.baseURI).pathname==='/api/sparring/requests'){
+    starts.push({order:++order,submitOrder});
+   }
+   return originalFetch.apply(this,args);
+  };
+ });
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/state')return route.fulfill({json:{user:{id:'account-alice',email:'alice@example.test',role:'player'},users:[],bookings:[],availability:[]}});
   if(path==='/api/sparring')return route.fulfill({json:state});
   if(path==='/api/sparring/draft')return route.fulfill({status:draftStatus,json:draftResponse});
-  if(path==='/api/sparring/requests'){
-   published=route.request().postDataJSON();
+  if(path==='/api/sparring/requests'&&route.request().method()==='POST'){
+   bodies.push(route.request().postDataJSON());
    const request={id:'request-alice',player_id:state.profile.id,status:'active',start_at:'2099-01-02T16:00:00Z',end_at:'2099-01-02T17:00:00Z',duration:60,rating_min:null,rating_max:null,comment:'',created_at:'2026-11-24T12:00:00Z',updated_at:'2026-11-24T12:00:00Z'};
    state.requests=[request];return route.fulfill({status:201,json:{request}});
   }
@@ -18,10 +35,10 @@ async function open(page,draftStatus,draftResponse){
  await page.goto('/');
  await page.getByRole('button',{name:'Найти партнёра',exact:true}).click();
  await expect(page.getByLabel('Пожелания AI-помощнику')).toBeVisible();
- return ()=>published;
+ return {bodies,starts:()=>page.evaluate(()=>window.sparringStarts)};
 }
 test('provider failure leaves the manual request form usable',async({page})=>{
- const published=await open(page,503,{error:'DeepSeek временно недоступен. Попробуйте позже или заполните форму вручную.'});
+ const {bodies}=await open(page,503,{error:'DeepSeek временно недоступен. Попробуйте позже или заполните форму вручную.'});
  await page.getByLabel('Пожелания AI-помощнику').fill('Завтра вечером');
  await page.getByRole('button',{name:'Подобрать условия с AI',exact:true}).click();
  await expect(page.getByRole('alert')).toHaveText('DeepSeek временно недоступен. Попробуйте позже или заполните форму вручную.');
@@ -31,22 +48,26 @@ test('provider failure leaves the manual request form usable',async({page})=>{
  await page.locator('.sparring-consent input').check();
  await page.getByRole('button',{name:'Опубликовать заявку',exact:true}).click();
  await expect(page.getByRole('status')).toContainText('Заявка сохранена');
- expect(published()).toMatchObject({start:1140,duration:60,consent:true,expectedUserId:'account-alice'});
+ expect(bodies.at(-1)).toMatchObject({start:1140,duration:60,consent:true,expectedUserId:'account-alice'});
 });
 test('incomplete AI draft asks for details without publishing a request',async({page})=>{
- const published=await open(page,200,{draft:{date:null,start:null,duration:60,ratingMin:null,ratingMax:null},questions:['На какую дату ищем партнёра?','Во сколько хотите начать?']});
+ const {bodies}=await open(page,200,{draft:{date:null,start:null,duration:60,ratingMin:null,ratingMax:null},questions:['На какую дату ищем партнёра?','Во сколько хотите начать?']});
  await page.getByLabel('Пожелания AI-помощнику').fill('Вечером на час');
  await page.getByRole('button',{name:'Подобрать условия с AI',exact:true}).click();
  await expect(page.locator('.sparring-questions')).toContainText('На какую дату');
  await expect(page.getByLabel('Дата спарринга',{exact:true})).toHaveValue('');
  await expect(page.getByLabel('Начало спарринга',{exact:true})).toHaveValue('');
  await expect(page.getByRole('button',{name:'Опубликовать заявку',exact:true})).toBeDisabled();
- expect(published()).toBeNull();
+ expect(bodies).toHaveLength(0);
 });
 test('a complete draft publishes edited conditions only after consent and submission',async({page})=>{
  const [,tomorrow,next]=dayList();
  const draft={date:tomorrow.key,start:1080,duration:60,ratingMin:700,ratingMax:1000};
- const published=await open(page,200,{draft,questions:[]});
+ const {bodies,starts}=await open(page,200,{draft,questions:[]});
+ async function expectNoPublication(){
+  expect(await starts()).toEqual([]);
+  expect(bodies).toHaveLength(0);
+ }
  const consent=page.locator('.sparring-consent input');
  const submit=page.getByRole('button',{name:'Опубликовать заявку',exact:true});
  const date=page.getByLabel('Дата спарринга',{exact:true});
@@ -64,7 +85,7 @@ test('a complete draft publishes edited conditions only after consent and submis
  await expect(max).toHaveValue('1000');
  await expect(consent).not.toBeChecked();
  await expect(submit).toBeDisabled();
- expect(published()).toBeNull();
+ await expectNoPublication();
 
  await date.selectOption(next.key);
  await time.fill('19:30');
@@ -72,11 +93,13 @@ test('a complete draft publishes edited conditions only after consent and submis
  await min.fill('750');
  await max.fill('950');
  await expect(submit).toBeDisabled();
- expect(published()).toBeNull();
+ await expectNoPublication();
  await consent.check();
  await expect(submit).toBeEnabled();
- expect(published()).toBeNull();
+ await expectNoPublication();
  await submit.click();
  await expect(page.getByRole('status')).toContainText('Заявка сохранена');
- expect(published()).toMatchObject({date:next.key,start:1170,duration:90,ratingMin:'750',ratingMax:'950',consent:true,expectedUserId:'account-alice'});
+ expect(await starts()).toEqual([{order:2,submitOrder:1}]);
+ expect(bodies).toHaveLength(1);
+ expect(bodies[0]).toMatchObject({date:next.key,start:1170,duration:90,ratingMin:'750',ratingMax:'950',consent:true,expectedUserId:'account-alice'});
 });
