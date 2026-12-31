@@ -1,6 +1,6 @@
 # Архитектура PingSpace
 
-Здесь описан код с DeepSeek. Результаты релиза 24 ноября 2026 года относятся к предыдущей версии. Новые требования к пересечению времени и лимиту 5 заявок пока не реализованы; см. sparring-implementation.md.
+Документ описывает [PingSpace v1.0](https://github.com/Avner919/PingSpace/tree/v1.0), выпущенный 30 декабря 2026 года. DeepSeek помогает заполнить черновик заявки. Сервер подбирает партнёров по совпадению времени начала и длительности игры с учётом рейтинга. Подбор по частичному пересечению интервалов и лимит в пять заявок пока не реализованы. См. [описание спаррингов](sparring-implementation.md).
 
 ## Компоненты
 
@@ -231,8 +231,10 @@ erDiagram
 | `supabase/migrations/20261123114630_add_sparring_requests_and_chat.sql` | Таблицы заявок/чата, индексы, triggers и права |
 | `supabase/README.md` | Правила заполнения базы игроков |
 
-## Проверенный релиз 24 ноября 2026
+## Проверенный релиз v1.0 от 30 декабря 2026 года
 
-Production-деплой `dpl_Fcy7r4CYogtBmNpqF9BAJaj9by92` (READY): https://pingspace-tau.vercel.app. Production-переменные Supabase и прежнего ИИ-сервиса настроены отдельно от локального env; Neon использует прежнюю интеграцию. Миграции и схема в этом релизе не менялись. Перед загрузкой dry-run проверил исключения `.vercelignore`; секретов в клиентском JS нет.
+[Открыть PingSpace](https://pingspace-tau.vercel.app/) · [Коммит `623aec1`](https://github.com/Avner919/PingSpace/commit/623aec11002bde11709836a38bdbfa3b3babf635) · [Выпуск на Vercel через GitHub Actions](https://github.com/Avner919/PingSpace/actions/runs/52809562787)
 
-Проверки: 72 автоматических, 10 браузерных с подменённым транспортом, 8 примеров с реальным ИИ-сервисом и полноценный сценарий через реальные базы локально и в production. Скрипт проверки ИИ и `scripts/check-sparring-browser-live.mjs` были описаны в README того релиза; временные QA-данные очищены. Сервис временно возвращал HTTP 503, последующая production-проверка была успешной; обычная форма работает независимо от AI. Полный отчёт — `sparring-implementation.md`.
+Перед слиянием [PR №17](https://github.com/Avner919/PingSpace/pull/17) локально прошли 98 тестов Node.js, 12 проверок Playwright с подменами API и сборка. Оба задания [CI](https://github.com/Avner919/PingSpace/actions/runs/52809268965) прошли с первой попытки. Содержимое коммита слияния совпало с проверенным кандидатом.
+
+После выпуска главная страница и [`/api/health`](https://pingspace-tau.vercel.app/api/health) вернули HTTP 200. Проверка подтвердила доступность Neon и Supabase, а также совпадение SHA с тегом `v1.0`. Она не вызывает DeepSeek. UptimeRobot проверяет `/api/health` каждые пять минут.
